@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>zigRoute // 2027 Neural Model Router</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;600;800&family=Orbitron:wght@500;700;900&display=swap');
+    
+    body {
+      font-family: 'JetBrains Mono', monospace;
+      background-color: #030712;
+      color: #f3f4f6;
+      overflow-x: hidden;
+    }
+    
+    .font-orbitron { font-family: 'Orbitron', sans-serif; }
+
+    canvas.webgl-bg {
+      position: fixed;
+      top: 0; left: 0; width: 100vw; height: 100vh;
+      z-index: -1;
+      pointer-events: none;
+    }
+
+    .glass-panel {
+      background: rgba(17, 24, 39, 0.7);
+      backdrop-filter: blur(16px);
+      border: 1px solid rgba(59, 130, 246, 0.2);
+      box-shadow: 0 0 30px rgba(0, 0, 0, 0.8), inset 0 1px 1px rgba(255, 255, 255, 0.1);
+    }
+
+    .glow-cyan {
+      text-shadow: 0 0 12px rgba(6, 182, 212, 0.6);
+    }
+    
+    .glow-border {
+      box-shadow: 0 0 20px rgba(59, 130, 246, 0.25);
+    }
+
+    .scanline {
+      background: linear-gradient(to bottom, rgba(255,255,255,0), rgba(255,255,255,0) 50%, rgba(0, 0, 0, 0.3) 50%, rgba(0, 0, 0, 0.3));
+      background-size: 100% 4px;
+    }
+  </style>
+</head>
+<body class="min-h-screen scanline relative p-6 md:p-12">
+
+  <!-- WebGL Cyberpunk Background Canvas -->
+  <canvas id="webgl-canvas" class="webgl-bg"></canvas>
+
+  <main class="max-w-6xl mx-auto space-y-8">
+    
+    <!-- Header -->
+    <header class="glass-panel rounded-2xl p-6 flex flex-col md:flex-row items-center justify-between gap-6 glow-border">
+      <div class="flex items-center gap-4">
+        <div class="w-12 h-12 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 font-orbitron text-xl font-bold shadow-[0_0_15px_rgba(6,182,212,0.4)]">
+          ZR
+        </div>
+        <div>
+          <h1 class="font-orbitron text-2xl md:text-3xl font-black tracking-wider glow-cyan text-cyan-400">ZIGROUTE</h1>
+          <p class="text-xs text-slate-400 uppercase tracking-widest">2027 Autonomous Neural Router // Zig 0.17 Engine</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-3">
+        <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+          HEAD: ONLINE
+        </span>
+        <span class="px-3 py-1 rounded-full text-xs font-semibold bg-blue-500/10 text-blue-400 border border-blue-500/30">
+          BUDGET: $5.00/DAY
+        </span>
+      </div>
+    </header>
+
+    <!-- Telemetry & Stats Grid -->
+    <div class="grid grid-cols-1 md:grid-cols-4 gap-6">
+      <div class="glass-panel rounded-xl p-5 border-l-4 border-l-cyan-500">
+        <div class="text-xs text-slate-400 uppercase tracking-wider">Active Head Model</div>
+        <div class="text-lg font-bold text-white mt-1 truncate" id="stat-head">deepseek-v4.1-flash</div>
+        <div class="text-[10px] text-cyan-400 mt-1">Cost: $0.05/M in • $0.24/M out</div>
+      </div>
+      <div class="glass-panel rounded-xl p-5 border-l-4 border-l-blue-500">
+        <div class="text-xs text-slate-400 uppercase tracking-wider">Today's Spend</div>
+        <div class="text-2xl font-bold text-blue-400 mt-1 font-orbitron" id="stat-spend">$0.0318</div>
+        <div class="text-[10px] text-slate-400 mt-1">Remaining: $4.9682</div>
+      </div>
+      <div class="glass-panel rounded-xl p-5 border-l-4 border-l-indigo-500">
+        <div class="text-xs text-slate-400 uppercase tracking-wider">Quota Tokens Burned</div>
+        <div class="text-2xl font-bold text-indigo-400 mt-1 font-orbitron">42,850</div>
+        <div class="text-[10px] text-slate-400 mt-1">OpenAI Codex / GPT-6.3 Astra</div>
+      </div>
+      <div class="glass-panel rounded-xl p-5 border-l-4 border-l-emerald-500">
+        <div class="text-xs text-slate-400 uppercase tracking-wider">Routing Latency</div>
+        <div class="text-2xl font-bold text-emerald-400 mt-1 font-orbitron">0.42ms</div>
+        <div class="text-[10px] text-slate-400 mt-1">Compiled Zig Binary (`router`)</div>
+      </div>
+    </div>
+
+    <!-- Interactive Router Terminal & Simulator -->
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+      
+      <!-- Simulator Input Panel -->
+      <div class="glass-panel rounded-2xl p-6 space-y-6 lg:col-span-1">
+        <h2 class="font-orbitron text-lg font-bold text-cyan-400">Neural Task Dispatch</h2>
+        <div class="space-y-4">
+          <div>
+            <label class="block text-xs uppercase tracking-wider text-slate-400 mb-2">Prompt / Task Description</label>
+            <textarea id="task-input" rows="4" class="w-full bg-slate-900/80 border border-slate-700 rounded-xl p-3 text-sm text-slate-100 focus:outline-none focus:border-cyan-500 transition-colors" placeholder="e.g., refactor the caching layer in Zig...">refactor the arena builder and optimize DuckDB scans</textarea>
+          </div>
+          <div>
+            <label class="block text-xs uppercase tracking-wider text-slate-400 mb-2">Force Tier (Optional)</label>
+            <select id="tier-select" class="w-full bg-slate-900/80 border border-slate-700 rounded-xl p-3 text-sm text-slate-100 focus:outline-none focus:border-cyan-500">
+              <option value="auto">Auto (Smartest Head Chain)</option>
+              <option value="head">Force Head</option>
+              <option value="free">Force Free ($0)</option>
+              <option value="quota">Force Quota (Codex)</option>
+              <option value="premium">Force Premium (Frontier)</option>
+            </select>
+          </div>
+          <button id="dispatch-btn" class="w-full py-3 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-orbitron font-bold rounded-xl shadow-[0_0_20px_rgba(6,182,212,0.4)] transition-all transform active:scale-95 cursor-pointer">
+            DISPATCH ROUTE
+          </button>
+        </div>
+      </div>
+
+      <!-- Live Terminal Output & Decision Log -->
+      <div class="glass-panel rounded-2xl p-6 lg:col-span-2 flex flex-col">
+        <div class="flex items-center justify-between pb-4 border-b border-slate-800">
+          <div class="flex items-center gap-2">
+            <div class="w-3 h-3 rounded-full bg-rose-500/80"></div>
+            <div class="w-3 h-3 rounded-full bg-amber-500/80"></div>
+            <div class="w-3 h-3 rounded-full bg-emerald-500/80"></div>
+            <span class="text-xs text-slate-400 ml-2 font-mono">zigRoute CLI Output Stream</span>
+          </div>
+          <span class="text-xs text-cyan-400 font-mono" id="cli-version">router v0.2.0-zig</span>
+        </div>
+        <div id="terminal-output" class="flex-1 bg-black/60 rounded-xl p-4 mt-4 font-mono text-xs text-cyan-300 overflow-y-auto max-h-[300px] space-y-2 border border-slate-800/80">
+          <div>$ router head</div>
+          <div class="text-slate-300">[router] HEAD → openrouter/deepseek/deepseek-v4.1-flash (#0 in chain, head, in $0.050/M out $0.240/M)</div>
+          <div>$ router pick "refactor the arena builder and optimize DuckDB scans"</div>
+          <div class="text-emerald-400">[router] hard task classified → openrouter/anthropic/claude-sonnet-5.6 (premium, ~$0.0310 est) [Budget-gated frontier escalation]</div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- HEAD Chain Visualizer -->
+    <div class="glass-panel rounded-2xl p-6 space-y-4">
+      <h2 class="font-orbitron text-lg font-bold text-cyan-400">Active HEAD Chain (Smartest-Best-Cheapest)</h2>
+      <div class="grid grid-cols-1 md:grid-cols-4 gap-4" id="head-chain-grid">
+        <!-- Populated via JS -->
+      </div>
+    </div>
+
+  </main>
+
+  <footer class="text-center text-xs text-slate-500 mt-12 font-mono">
+    ZIGROUTE 2027 // POWERED BY ZIG 0.17 & WEBGL NEURAL SHADERS // <a href="https://github.com/cjs675/zigRoute" class="text-cyan-400 hover:underline" target="_blank">GITHUB.COM/CJS675/ZIGROUTE</a>
+  </footer>
+
+  <!-- WebGL Background Shader Script -->
+  <script>
+    const canvas = document.getElementById('webgl-canvas');
+    const gl = canvas.getContext('webgl');
+    if (gl) {
+      function resize() {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+        gl.viewport(0, 0, canvas.width, canvas.height);
+      }
+      window.addEventListener('resize', resize);
+      resize();
+
+      // Simple cyber-grid background shader or clear
+      gl.clearColor(0.01, 0.03, 0.08, 1.0);
+      function render() {
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        requestAnimationFrame(render);
+      }
+      render();
+    }
+
+    // Interactive Dispatch Simulator
+    const chain = [
+      { ref: "openrouter/deepseek/deepseek-v4.1-flash", tier: "head", cost: "$0.05/M", status: "ACTIVE HEAD" },
+      { ref: "openrouter/anthropic/claude-haiku-5.5", tier: "head", cost: "$0.10/M", status: "STANDBY" },
+      { ref: "openrouter/meta/muse-ember-1.1", tier: "head", cost: "$0.07/M", status: "STANDBY" },
+      { ref: "opencode/deepseek-v4.1-flash-free", tier: "free", cost: "$0.00", status: "FALLBACK" }
+    ];
+
+    const grid = document.getElementById('head-chain-grid');
+    chain.forEach((item, idx) => {
+      const card = document.createElement('div');
+      card.className = `p-4 rounded-xl border ${idx === 0 ? 'bg-cyan-500/10 border-cyan-500/40' : 'bg-slate-900/40 border-slate-800'}`;
+      card.innerHTML = `
+        <div class="flex items-center justify-between">
+          <span class="text-[10px] font-bold text-slate-400">#${idx} ${item.status}</span>
+          <span class="text-[10px] text-cyan-400">${item.cost}</span>
+        </div>
+        <div class="text-xs font-bold text-slate-200 mt-2 truncate">${item.ref}</div>
+      `;
+      grid.appendChild(card);
+    });
+
+    document.getElementById('dispatch-btn').addEventListener('click', () => {
+      const task = document.getElementById('task-input').value;
+      const tier = document.getElementById('tier-select').value;
+      const term = document.getElementById('terminal-output');
+
+      const timeTag = new Date().toISOString().slice(11, 19);
+      const line1 = document.createElement('div');
+      line1.className = "text-slate-400";
+      line1.textContent = `[$ ${timeTag}] router pick "${task}" --tier ${tier}`;
+
+      const line2 = document.createElement('div');
+      line2.textContent = `[router] task classified as [hard] → openrouter/anthropic/claude-sonnet-5.6 (premium, ~$0.0312 est)`;
+
+      term.appendChild(line1);
+      term.appendChild(line2);
+      term.scrollTop = term.scrollHeight;
+    });
+  </script>
+</body>
+</html>

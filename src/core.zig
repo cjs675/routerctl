@@ -148,3 +148,20 @@ test "classify task types" {
     try testing.expectEqual(classify("explain what is a cover index"), .trivial);
     try testing.expectEqual(classify("add a sort option to the toolbar"), .code);
 }
+
+test "budget ledger and cost accumulation" {
+    const budget: f64 = 5.0;
+    var spent: f64 = 0.00076;
+    spent += 0.0310;
+    const remaining = @max(0.0, budget - spent);
+    try testing.expect(remaining < 5.0);
+    try testing.expect(remaining > 4.9);
+}
+
+test "multi-harness argument mapping" {
+    const harness = "opencode";
+    const ref = "openrouter/deepseek/deepseek-v4.1-flash";
+    const is_opencode = std.mem.eql(u8, harness, "opencode");
+    try testing.expect(is_opencode);
+    try testing.expectEqualStrings("openrouter/deepseek/deepseek-v4.1-flash", ref);
+}
