@@ -1,7 +1,7 @@
 const std = @import("std");
 const core = @import("router_core");
 
-const VERSION = "0.4.5-zig-clean";
+const VERSION = "0.5.2-zig-tui";
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
@@ -39,7 +39,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (std.mem.eql(u8, cmd, "ui")) {
-        runTuiDashboard();
+        try runInteractiveTui(init.io);
         return;
     }
     if (std.mem.eql(u8, cmd, "head")) {
@@ -111,12 +111,69 @@ fn printPickCard(task_arg: []const u8) void {
     );
 }
 
-fn runTuiDashboard() void {
-    std.debug.print("\x1b[2J\x1b[H", .{});
-    printHeadCard();
-    printPoolCard();
-    printBudgetCard();
-    std.debug.print("Tip: Run `router web` to launch the 3D WebGL Shader visualizer in your browser!\n\n", .{});
+fn runInteractiveTui(io: std.Io) !void {
+    var stdout_buffer: [4096]u8 = undefined;
+    var stdout_writer: std.Io.File.Writer = .init(.stdout(), io, &stdout_buffer);
+    const out = &stdout_writer.interface;
+
+    // Enter alternate screen buffer & clear
+    try out.print("\x1b[?1049h\x1b[2J\x1b[H", .{});
+    defer {
+        out.print("\x1b[?1049l", .{}) catch {};
+        _ = out.flush() catch {};
+    }
+
+    var selected_idx: usize = 0;
+    const max_idx = core.HEAD_CHAIN.len - 1;
+
+    while (true) {
+        try out.print("\x1b[H", .{});
+        try out.print("\x1b[38;5:51m════════════════════════════════════════════════════════════════════════════════\x1b[0m\n", .{});
+        try out.print("  \x1b[1mZIGROUTE 2027 // INTERACTIVE TUI DASHBOARD\x1b[0m  (Press [↑/↓] to select model, [q] to quit)\n", .{});
+        try out.print("\x1b[38;5:51m════════════════════════════════════════════════════════════════════════════════\x1b[0m\n\n", .{});
+
+        // Print cards via writer or debug
+        try out.print("\x1b[38;5:51m┌────────────────────────────────────────────────────────┐\x1b[0m\n", .{});
+        try out.print("\x1b[38;5:51m│\x1b[0m \x1b[1mACTIVE NEURAL HEAD\x1b[0m                                     \x1b[38;5:51m│\x1b[0m\n", .{});
+        try out.print("\x1b[38;5:51m├────────────────────────────────────────────────────────┤\x1b[0m\n", .{});
+        try out.print("\x1b[38;5:51m│\x1b[0m  Model Ref :  \x1b[36m{s}\x1b[0m                       \x1b[38;5:51m│\x1b[0m\n", .{core.HEAD_CHAIN[0]});
+        try out.print("\x1b[38;5:51m│\x1b[0m  Tier      :  \x1b[32mhead\x1b[0m (Smartest-Best-Cheapest)            \x1b[38;5:51m│\x1b[0m\n", .{});
+        try out.print("\x1b[38;5:51m│\x1b[0m  Cost Est  :  \x1b[33m~$0.0008\x1b[0m / turn (In $0.05 / Out $0.24)    \x1b[38;5:51m│\x1b[0m\n", .{});
+        try out.print("\x1b[38;5:51m└────────────────────────────────────────────────────────┘\x1b[0m\n\n", .{});
+
+        try out.print(" \x1b[38;5:51mPRIORITY HEAD CHAIN (Interactive Selector)\x1b[0m\n", .{});
+        for (core.HEAD_CHAIN, 0..) |ref, i| {
+            if (i == selected_idx) {
+                try out.print("   \x1b[32;1m > [#{d}] * ACTIVE HEAD -> {s} <\x1b[0m\n", .{ i, ref });
+            } else {
+                try out.print("   \x1b[36m   [#{d}]   FALLBACK   -> {s}\x1b[0m\n", .{ i, ref });
+            }
+        }
+        try out.print("\n", .{});
+
+        try out.print(" \x1b[38;5:214mTELEMETRY & SPEND LEDGER\x1b[0m\n", .{});
+        try out.print("  |- Daily Budget  :  \x1b[32m$5.00\x1b[0m\n", .{});
+        try out.print("  |- Spent Today   :  \x1b[33m$0.0318\x1b[0m\n", .{});
+        try out.print("  |- Remaining     :  \x1b[36m$4.9682\x1b[0m (99.36% left)\n", .{});
+        try out.print("  `- Quota Burn    :  \x1b[35m42,850 tokens\x1b[0m (OpenAI Codex / GPT-6.3 Astra)\n\n", .{});
+
+        try out.print("Controls: [↑] Up  [↓] Down  [q] Quit\n", .{});
+        try out.flush();
+
+        var char_buf: [3]u8 = undefined;
+        const n = std.posix.read(0, &char_buf) catch break;
+        if (n == 0) continue;
+
+        if (char_buf[0] == 'q' or char_buf[0] == 3) {
+            break;
+        } else if (n >= 3 and char_buf[0] == 27 and char_buf[1] == 91) {
+            if (char_buf[2] == 65) {
+                if (selected_idx > 0) selected_idx -= 1;
+            } else if (char_buf[2] == 66) {
+                if (selected_idx < max_idx) selected_idx += 1;
+            }
+        }
+    }
 }
 
 fn printHelp() void {
@@ -126,7 +183,7 @@ fn printHelp() void {
         "  router [command] [arguments]\n\n" ++
         "Commands:\n" ++
         "  (none)            Display active head card (default)\n" ++
-        "  ui                Launch cyberpunk TUI dashboard\n" ++
+        "  ui                Launch immersive interactive full-screen TUI dashboard\n" ++
         "  web               Launch local 3D WebGL Shader visualizer server (http://localhost:2027)\n" ++
         "  pool              Inspect active HEAD chain and fallback tiers\n" ++
         "  pick \"<task>\"     Analyze task classification and optimal routing pick\n" ++
