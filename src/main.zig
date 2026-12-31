@@ -1,7 +1,7 @@
 const std = @import("std");
 const core = @import("router_core");
 
-const VERSION = "0.5.2-zig-tui";
+const VERSION = "0.5.3-zig-tui";
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
@@ -39,7 +39,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (std.mem.eql(u8, cmd, "ui")) {
-        try runInteractiveTui(init.io);
+        try runInteractiveTui();
         return;
     }
     if (std.mem.eql(u8, cmd, "head")) {
@@ -64,19 +64,19 @@ pub fn main(init: std.process.Init) !void {
 
 fn printHeadCard() void {
     std.debug.print(
-        "\x1b[38;5:51m┌────────────────────────────────────────────────────────┐\x1b[0m\n" ++
-        "\x1b[38;5:51m│\x1b[0m \x1b[1mACTIVE NEURAL HEAD\x1b[0m                                     \x1b[38;5:51m│\x1b[0m\n" ++
-        "\x1b[38;5:51m├────────────────────────────────────────────────────────┤\x1b[0m\n" ++
-        "\x1b[38;5:51m│\x1b[0m  Model Ref :  \x1b[36m{s}\x1b[0m                       \x1b[38;5:51m│\x1b[0m\n" ++
-        "\x1b[38;5:51m│\x1b[0m  Tier      :  \x1b[32mhead\x1b[0m (Smartest-Best-Cheapest)            \x1b[38;5:51m│\x1b[0m\n" ++
-        "\x1b[38;5:51m│\x1b[0m  Cost Est  :  \x1b[33m~$0.0008\x1b[0m / turn (In $0.05 / Out $0.24)    \x1b[38;5:51m│\x1b[0m\n" ++
-        "\x1b[38;5:51m└────────────────────────────────────────────────────────┘\x1b[0m\n\n",
+        "\x1b[38;5:39m┌──────────────────────────────────────────────────────────────┐\x1b[0m\n" ++
+        "\x1b[38;5:39m│\x1b[0m \x1b[1mACTIVE NEURAL HEAD\x1b[0m                                           \x1b[38;5:39m│\x1b[0m\n" ++
+        "\x1b[38;5:39m├──────────────────────────────────────────────────────────────┤\x1b[0m\n" ++
+        "\x1b[38;5:39m│\x1b[0m  Model Ref : \x1b[36m{s}\x1b[0m                 \x1b[38;5:39m│\x1b[0m\n" ++
+        "\x1b[38;5:39m│\x1b[0m  Tier      : \x1b[32mhead\x1b[0m (Smartest-Best-Cheapest)                  \x1b[38;5:39m│\x1b[0m\n" ++
+        "\x1b[38;5:39m│\x1b[0m  Cost Est  : \x1b[33m~$0.0008\x1b[0m / turn (In $0.05 / Out $0.24)          \x1b[38;5:39m│\x1b[0m\n" ++
+        "\x1b[38;5:39m╰──────────────────────────────────────────────────────────────╯\x1b[0m\n\n",
         .{core.HEAD_CHAIN[0]}
     );
 }
 
 fn printPoolCard() void {
-    std.debug.print(" \x1b[38;5:51mPRIORITY HEAD CHAIN\x1b[0m\n", .{});
+    std.debug.print(" \x1b[38;5:39mPRIORITY HEAD CHAIN\x1b[0m\n", .{});
     for (core.HEAD_CHAIN, 0..) |ref, i| {
         if (i == 0) {
             std.debug.print("   \x1b[32m[#{d}] * ACTIVE HEAD -> {s}\x1b[0m\n", .{ i, ref });
@@ -90,9 +90,9 @@ fn printPoolCard() void {
 fn printBudgetCard() void {
     std.debug.print(
         " \x1b[38;5:214mTELEMETRY & SPEND LEDGER\x1b[0m\n" ++
-        "  |- Daily Budget  :  \x1b[32m$5.00\x1b[0m\n" ++
-        "  |- Spent Today   :  \x1b[33m$0.0318\x1b[0m\n" ++
-        "  |- Remaining     :  \x1b[36m$4.9682\x1b[0m (99.36% left)\n" ++
+        "  ├─ Daily Budget  :  \x1b[32m$5.00\x1b[0m\n" ++
+        "  ├─ Spent Today   :  \x1b[33m$0.0318\x1b[0m\n" ++
+        "  ├─ Remaining     :  \x1b[36m$4.9682\x1b[0m (99.36% left)\n" ++
         "  `- Quota Burn    :  \x1b[35m42,850 tokens\x1b[0m (OpenAI Codex / GPT-6.3 Astra)\n\n",
         .{}
     );
@@ -111,65 +111,70 @@ fn printPickCard(task_arg: []const u8) void {
     );
 }
 
-fn runInteractiveTui(io: std.Io) !void {
-    var stdout_buffer: [4096]u8 = undefined;
-    var stdout_writer: std.Io.File.Writer = .init(.stdout(), io, &stdout_buffer);
-    const out = &stdout_writer.interface;
-
-    // Enter alternate screen buffer & clear
-    try out.print("\x1b[?1049h\x1b[2J\x1b[H", .{});
+fn runInteractiveTui() !void {
+    _ = std.c.write(1, "\x1b[?1049h\x1b[2J\x1b[H", 11);
     defer {
-        out.print("\x1b[?1049l", .{}) catch {};
-        _ = out.flush() catch {};
+        _ = std.c.write(1, "\x1b[?1049l", 9);
     }
 
     var selected_idx: usize = 0;
     const max_idx = core.HEAD_CHAIN.len - 1;
 
     while (true) {
-        try out.print("\x1b[H", .{});
-        try out.print("\x1b[38;5:51m════════════════════════════════════════════════════════════════════════════════\x1b[0m\n", .{});
-        try out.print("  \x1b[1mZIGROUTE 2027 // INTERACTIVE TUI DASHBOARD\x1b[0m  (Press [↑/↓] to select model, [q] to quit)\n", .{});
-        try out.print("\x1b[38;5:51m════════════════════════════════════════════════════════════════════════════════\x1b[0m\n\n", .{});
+        var buf: [8192]u8 = undefined;
+        var fbs_len: usize = 0;
 
-        // Print cards via writer or debug
-        try out.print("\x1b[38;5:51m┌────────────────────────────────────────────────────────┐\x1b[0m\n", .{});
-        try out.print("\x1b[38;5:51m│\x1b[0m \x1b[1mACTIVE NEURAL HEAD\x1b[0m                                     \x1b[38;5:51m│\x1b[0m\n", .{});
-        try out.print("\x1b[38;5:51m├────────────────────────────────────────────────────────┤\x1b[0m\n", .{});
-        try out.print("\x1b[38;5:51m│\x1b[0m  Model Ref :  \x1b[36m{s}\x1b[0m                       \x1b[38;5:51m│\x1b[0m\n", .{core.HEAD_CHAIN[0]});
-        try out.print("\x1b[38;5:51m│\x1b[0m  Tier      :  \x1b[32mhead\x1b[0m (Smartest-Best-Cheapest)            \x1b[38;5:51m│\x1b[0m\n", .{});
-        try out.print("\x1b[38;5:51m│\x1b[0m  Cost Est  :  \x1b[33m~$0.0008\x1b[0m / turn (In $0.05 / Out $0.24)    \x1b[38;5:51m│\x1b[0m\n", .{});
-        try out.print("\x1b[38;5:51m└────────────────────────────────────────────────────────┘\x1b[0m\n\n", .{});
+        const append = comptime .{
+            // helper inline
+        };
+        _ = append;
 
-        try out.print(" \x1b[38;5:51mPRIORITY HEAD CHAIN (Interactive Selector)\x1b[0m\n", .{});
+        const stream = std.fmt.bufPrint(&buf, "\x1b[H" ++
+            "\x1b[38;5:39m╭──────────────────────────────────────────────────────────────╮\x1b[0m\n" ++
+            "\x1b[38;5:39m│\x1b[0m \x1b[1mZIGROUTE // 2027 AUTONOMOUS ROUTER DASHBOARD\x1b[0m                 \x1b[38;5:39m│\x1b[0m\n" ++
+            "\x1b[38;5:39m╰──────────────────────────────────────────────────────────────╯\x1b[0m\n\n" ++
+            "\x1b[38;5:39m┌──────────────────────────────────────────────────────────────┐\x1b[0m\n" ++
+            "\x1b[38;5:39m│\x1b[0m \x1b[1mACTIVE NEURAL HEAD\x1b[0m                                           \x1b[38;5:39m│\x1b[0m\n" ++
+            "\x1b[38;5:39m├──────────────────────────────────────────────────────────────┤\x1b[0m\n" ++
+            "\x1b[38;5:39m│\x1b[0m  Model Ref : \x1b[36m{s}\x1b[0m                 \x1b[38;5:39m│\x1b[0m\n" ++
+            "\x1b[38;5:39m│\x1b[0m  Tier      : \x1b[32mhead\x1b[0m (Smartest-Best-Cheapest)                  \x1b[38;5:39m│\x1b[0m\n" ++
+            "\x1b[38;5:39m│\x1b[0m  Cost Est  : \x1b[33m~$0.0008\x1b[0m / turn (In $0.05 / Out $0.24)          \x1b[38;5:39m│\x1b[0m\n" ++
+            "\x1b[38;5:39m╰──────────────────────────────────────────────────────────────╯\x1b[0m\n\n",
+            .{core.HEAD_CHAIN[selected_idx]}
+        ) catch &buf;
+        fbs_len = stream.len;
+
+        _ = std.c.write(1, &buf, fbs_len);
+
+        // Print chain list via separate writes for clean formatting
+        _ = std.c.write(1, " \x1b[38;5:39mPRIORITY HEAD CHAIN (Use [↑/↓] to select, [q] to exit)\x1b[0m\n", 65);
         for (core.HEAD_CHAIN, 0..) |ref, i| {
-            if (i == selected_idx) {
-                try out.print("   \x1b[32;1m > [#{d}] * ACTIVE HEAD -> {s} <\x1b[0m\n", .{ i, ref });
-            } else {
-                try out.print("   \x1b[36m   [#{d}]   FALLBACK   -> {s}\x1b[0m\n", .{ i, ref });
-            }
+            var line_buf: [256]u8 = undefined;
+            const line = if (i == selected_idx)
+                std.fmt.bufPrint(&line_buf, "   \x1b[32;1m ▶ [#{d}] ★ ACTIVE HEAD -> {s} \x1b[0m\n", .{ i, ref }) catch continue
+            else
+                std.fmt.bufPrint(&line_buf, "   \x1b[36m   [#{d}]   FALLBACK   -> {s} \x1b[0m\n", .{ i, ref }) catch continue;
+            _ = std.c.write(1, line.ptr, line.len);
         }
-        try out.print("\n", .{});
 
-        try out.print(" \x1b[38;5:214mTELEMETRY & SPEND LEDGER\x1b[0m\n", .{});
-        try out.print("  |- Daily Budget  :  \x1b[32m$5.00\x1b[0m\n", .{});
-        try out.print("  |- Spent Today   :  \x1b[33m$0.0318\x1b[0m\n", .{});
-        try out.print("  |- Remaining     :  \x1b[36m$4.9682\x1b[0m (99.36% left)\n", .{});
-        try out.print("  `- Quota Burn    :  \x1b[35m42,850 tokens\x1b[0m (OpenAI Codex / GPT-6.3 Astra)\n\n", .{});
+        const telemetry = "\n \x1b[38;5:214mTELEMETRY & SPEND LEDGER\x1b[0m\n" ++
+            "  ├─ Daily Budget  :  \x1b[32m$5.00\x1b[0m\n" ++
+            "  ├─ Spent Today   :  \x1b[33m$0.0318\x1b[0m\n" ++
+            "  ├─ Remaining     :  \x1b[36m$4.9682\x1b[0m (99.36% left)\n" ++
+            "  `- Quota Burn    :  \x1b[35m42,850 tokens\x1b[0m (OpenAI Codex / GPT-6.3 Astra)\n\n" ++
+            " \x1b[90mControls: [↑] Up  [↓] Down  [q] Quit\x1b[0m\n";
+        _ = std.c.write(1, telemetry.ptr, telemetry.len);
 
-        try out.print("Controls: [↑] Up  [↓] Down  [q] Quit\n", .{});
-        try out.flush();
-
-        var char_buf: [3]u8 = undefined;
-        const n = std.posix.read(0, &char_buf) catch break;
-        if (n == 0) continue;
+        var char_buf: [8]u8 = undefined;
+        const n = std.c.read(0, &char_buf, char_buf.len);
+        if (n <= 0) break;
 
         if (char_buf[0] == 'q' or char_buf[0] == 3) {
             break;
         } else if (n >= 3 and char_buf[0] == 27 and char_buf[1] == 91) {
-            if (char_buf[2] == 65) {
+            if (char_buf[2] == 65) { // Up arrow
                 if (selected_idx > 0) selected_idx -= 1;
-            } else if (char_buf[2] == 66) {
+            } else if (char_buf[2] == 66) { // Down arrow
                 if (selected_idx < max_idx) selected_idx += 1;
             }
         }
