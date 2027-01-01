@@ -3,7 +3,9 @@
 routerctl - one command to run the whole thing.
 
   routerctl                build, refresh catalog, start the LiteLLM proxy in the
-                           background, then drop you into an interactive shell
+                           background, then open the fullscreen interactive dashboard
+  routerctl tui            fullscreen dashboard (alias: ui, board)
+  routerctl chat           interactive shell only (assume the proxy is up)
   routerctl install        put `routerctl` on PATH (run it without ./ )
   routerctl uninstall      remove it from PATH
   routerctl setup          which providers do you actually have?
@@ -59,6 +61,7 @@ sys.path.insert(0, str(ROOT / "py"))
 from routerctl import chrome as CHROME  # noqa: E402
 from routerctl import render as R  # noqa: E402
 from routerctl import theme as THEME  # noqa: E402
+from routerctl import tui as TUI  # noqa: E402
 
 
 def _palette() -> dict[str, str]:
@@ -353,8 +356,10 @@ def chat(messages: list[dict], stream: bool = True) -> tuple[str | None, str]:
 
 # --------------------------------------------------------------------------- REPL
 
-HELP = f"""{C['b']}commands{C['r']}
+def help_text() -> str:
+    return f"""{C['b']}commands{C['r']}
   <text>            chat (routed automatically per task)
+  /tui              open the fullscreen interactive dashboard
   /model            open the model picker (provider -> model -> api key)
   /providers        choose which providers you have
   /unpin            clear the pinned model, back to automatic routing
@@ -373,6 +378,7 @@ HELP = f"""{C['b']}commands{C['r']}
 # The palette: what you can type, and what it does. `:` filters this list, so it
 # is the single source of truth for discoverability.
 PALETTE: list[tuple[str, str]] = [
+    ("/tui", "open the fullscreen interactive dashboard"),
     ("/model", "open the model picker (provider -> model -> api key)"),
     ("/providers", "choose which providers you have"),
     ("/unpin", "clear the pinned model, back to automatic routing"),
@@ -456,7 +462,10 @@ def repl(keep_alive: bool) -> None:
         if line in ("/quit", "/exit", "/q"):
             break
         if line == "/help":
-            say(HELP)
+            say(help_text())
+            continue
+        if line == "/tui":
+            cmd_tui(open_shell=False)
             continue
         if line == "/theme":
             cmd_theme([])
@@ -645,67 +654,295 @@ def add_manual_model(provider: str, cfg: dict, reg: dict) -> str | None:
     return ref
 
 
-def _ui_multiselect(title: str, rows: list[tuple[str, str]], footer: str, checked: list[str]) -> list[str] | None:
-    """Space to toggle, a to toggle all, Enter to save."""
-    import curses
+def _provider_item(p: str, cfg: dict, reg: dict, models: list[dict],
+                   pin: str = "", prof: list[str] | None = None) -> TUI.ListItem:
+    ms = models_of(models, p)
+    ready = provider_ready(cfg)
+    hint = provider_hint(cfg)
+    is_sel = selected(p, prof)
+    flex = bool(cfg.get("flex"))
+    funding = funding_note(reg, p)
 
-    chosen = set(checked)
-    vals = [v for _, v in rows]
+    badges = []
+    if pin.startswith(p + "/"):
+        badges.append("pinned")
+    elif cfg.get("manual"):
+        badges.append("manual")
+    elif flex:
+        badges.append("flex")
+    elif not is_sel:
+        badges.append("off")
 
-    def run(stdscr):
-        try:
-            curses.curs_set(0)
-        except Exception:
-            pass
-        stdscr.keypad(True)  # translate arrow escape sequences into KEY_UP/KEY_DOWN
-        idx, top = 0, 0
-        while True:
-            stdscr.erase()
-            h, w = stdscr.getmaxyx()
-            stdscr.addnstr(0, 0, title.ljust(w - 1), w - 1, curses.A_BOLD)
-            body = max(1, h - 3)
-            if idx < top:
-                top = idx
-            if idx >= top + body:
-                top = idx - body + 1
-            for i in range(body):
-                j = top + i
-                if j >= len(rows):
-                    break
-                label, value = rows[j]
-                box = "[x]" if value in chosen else "[ ]"
-                attr = curses.A_REVERSE if j == idx else curses.A_NORMAL
-                stdscr.addnstr(2 + i, 0, f" {box} {label}".ljust(w - 1), w - 1, attr)
-            stdscr.addnstr(h - 1, 0, footer.ljust(w - 1), w - 1, curses.A_DIM)
-            stdscr.refresh()
-            ch = stdscr.getch()
-            if ch in (curses.KEY_UP, ord("k")):
-                idx -= 1
-            elif ch in (curses.KEY_DOWN, ord("j")):
-                idx += 1
-            elif ch == 27:
-                a = _read_arrow(stdscr)
-                if a == "up":
-                    idx -= 1
-                elif a == "down":
-                    idx += 1
-                else:
-                    return None
-            elif ch == ord(" "):
-                v = vals[idx]
-                chosen.discard(v) if v in chosen else chosen.add(v)
-            elif ch == ord("a"):
-                if all(v in chosen for v in vals):
-                    chosen.clear()
-                else:
-                    chosen.update(vals)
-            elif ch in (curses.KEY_ENTER, 10, 13):
-                return [v for v in vals if v in chosen]  # keep display order
-            elif ch in (27, ord("q")):
-                return None
+    status = "ok" if ready else ("muted" if not is_sel else "warning")
+    sub = f"{funding}  |  {hint}"
+    right = f"{len(ms)} models"
 
-    return curses.wrapper(run)
+    insp: list[tuple[str, str, str]] = [
+        ("provider", p, "accent"),
+        ("funding", funding, "fg"),
+        ("credentials", hint, "ok" if ready else "warning"),
+        ("flex / batch", "yes (~50% off)" if flex else "no", "ok" if flex else "muted"),
+        ("models", f"{len(ms)} in catalog", "info"),
+    ]
+    if cfg.get("note"):
+        insp.append(("note", str(cfg["note"]), "muted"))
+    if cfg.get("flex_note"):
+        insp.append(("tier note", str(cfg["flex_note"]), "muted"))
+    if pin.startswith(p + "/"):
+        insp.append(("pinned", pin, "warning"))
 
+    return TUI.ListItem(
+        value=p,
+        title=p,
+        subtitle=sub,
+        right=right,
+        status=status,
+        dim=not is_sel,
+        badge=badges[0] if badges else "",
+        inspector_title=f"Provider  {p}",
+        inspector_lines=insp,
+        search_text=f"{p} {funding} {hint} {'flex' if flex else ''} {'manual' if cfg.get('manual') else ''}",
+    )
+
+
+def _model_item(m: dict, reg: dict, pin: str = "") -> TUI.ListItem:
+    prov = m["provider"]
+    cfg = reg.get("providers", {}).get(prov, {})
+    flex = bool(cfg.get("flex"))
+    cr = m.get("cache_read")
+    cr_text = f"{int(round(cr * 100))}% cache read" if (cr is not None and cr < 1.0) else "no prompt cache"
+    classes = ", ".join(m.get("classes") or []) or "all"
+    price_tag = f"${m['in']:.2f} / ${m['out']:.2f}"
+    if m.get("free"):
+        price_tag = "free"
+    is_pin = m["ref"] == pin
+    badge = "pinned" if is_pin else ("free" if m.get("free") else ("flex" if flex else ""))
+    status = "ok" if is_pin else ("accent" if m.get("price_known", True) else "warning")
+    est_note = "" if m.get("price_known", True) else " (estimated)"
+    insp: list[tuple[str, str, str]] = [
+        ("model", m["ref"], "accent"),
+        ("capability", f"{m['cap']} / 100", "ok" if m["cap"] >= 85 else "info"),
+        ("price / 1M", f"{price_tag}{est_note}", "fg" if m.get("price_known", True) else "warning"),
+        ("bucket", m.get("bucket", "-"), "info"),
+        ("classes", classes, "muted"),
+        ("prompt cache", cr_text, "ok" if (cr is not None and cr < 1.0) else "muted"),
+        ("flex / batch", "yes (~50% off)" if flex else "no", "ok" if flex else "muted"),
+        ("source", m.get("source", "-"), "muted"),
+    ]
+    return TUI.ListItem(
+        value=m["ref"],
+        title=m["ref"],
+        subtitle=f"cap {m['cap']}  |  {m.get('bucket', '-')}  |  {classes}",
+        right=f"{price_tag}/1M",
+        status=status,
+        badge=badge,
+        inspector_title=m["ref"],
+        inspector_lines=insp,
+        search_text=f"{m['ref']} {m.get('bucket', '')} {classes} {prov}",
+    )
+
+
+def _load_tui_tabs() -> tuple[list[TUI.TabSpec], str, str]:
+    load_env()
+    models, reg = load_catalog()
+    cfgs = provider_cfgs(reg)
+    order = _provider_order(cfgs)
+    prof = read_profile()
+    pin = read_pin()
+    proxy_st = _proxy_state()
+    daemon_up = bool(routerd_pid())
+
+    # Tab 1: Providers
+    prov_items = [_provider_item(p, cfgs[p], reg, models, pin=pin, prof=prof) for p in order]
+    ready_count = sum(1 for p in order if provider_ready(cfgs[p]) and selected(p, prof))
+
+    # Tab 2: Models (from selected providers)
+    sel_models = [m for m in models if selected(m["provider"], prof)]
+    sel_models.sort(key=lambda m: (-m["cap"], m["in"], m["ref"]))
+    model_items = [_model_item(m, reg, pin=pin) for m in sel_models]
+
+    # Tab 3: Budgets
+    led = router_json("ledger") or {}
+    budget_items: list[TUI.ListItem] = []
+    for b in led.get("buckets", []):
+        granted = b.get("granted_usd")
+        spent = b.get("spent_usd") or 0.0
+        left = b.get("left_usd")
+        pct = b.get("utilization_pct")
+        warn = b.get("warn_level") or 0
+        lam = b.get("lambda", 0.0)
+        src = b.get("source", "heur")
+        st = "error" if (pct or 0) >= 95 else ("warning" if warn or (pct or 0) >= 75 else ("ok" if lam == 0 else "info"))
+        left_s = f"${left:.2f} left" if left is not None else "unmetered"
+        budget_items.append(TUI.ListItem(
+            value=b.get("id", ""),
+            title=b.get("id", ""),
+            subtitle=f"{b.get('kind', '')}  |  ${spent:.4f}" + (f" / ${granted:.2f}" if granted else "") + f"  |  [{src}]",
+            right=f"lam {lam:.2f}",
+            status=st,
+            meter_pct=pct,
+            badge="warn" if warn else "",
+            inspector_title=f"Bucket  {b.get('id', '')}",
+            inspector_lines=[
+                ("bucket", b.get("id", ""), "accent"),
+                ("provider", b.get("provider", "-"), "fg"),
+                ("kind", b.get("kind", "-"), "info"),
+                ("spent / cap", f"${spent:.4f}" + (f" / ${granted:.2f}" if granted else " (unmetered)"), "fg"),
+                ("remaining", left_s, st),
+                ("shadow price", f"lambda = {lam:.3f}  ({src})", "accent"),
+                ("note", str(b.get("note") or "-"), "muted"),
+            ],
+        ))
+    cache_pct = led.get("cache_pct")
+    budget_summary = [
+        ("events", str(led.get("events", 0)), "info"),
+        ("cache hit", f"{cache_pct:.1f}%" if cache_pct is not None else "n/a", "ok" if (cache_pct or 0) > 0 else "muted"),
+    ]
+
+    # Tab 4: Queue
+    q = router_json("queue", "list")
+    q_list = q if isinstance(q, list) else []
+    q_items: list[TUI.ListItem] = []
+    ready_q = 0
+    for j in q_list:
+        rel = bool(j.get("releasable"))
+        if rel:
+            ready_q += 1
+        st_name = j.get("state", "pending")
+        st = "ok" if (rel or st_name == "done") else ("error" if st_name in ("failed", "cancelled") else "warning")
+        q_items.append(TUI.ListItem(
+            value=j.get("id", ""),
+            title=j.get("task") or j.get("id", ""),
+            subtitle=f"{j.get('class', '-')}  |  tier {j.get('tier', '-')}  |  {j.get('reason', st_name)}",
+            right=f"save ${j.get('saving_usd', 0):.4f}" if j.get("saving_usd") else st_name,
+            status=st,
+            badge="ready" if rel else st_name,
+            inspector_title=f"Job  {j.get('id', '')}",
+            inspector_lines=[
+                ("id", j.get("id", ""), "accent"),
+                ("state", st_name, st),
+                ("task", j.get("task", ""), "fg"),
+                ("model", j.get("model") or "-", "info"),
+                ("tier", f"{j.get('tier', '-')} (requested {j.get('requested_tier', '-')})", "fg"),
+                ("cost / std", f"${j.get('cost_usd', 0):.6f} vs ${j.get('standard_cost_usd', 0):.6f}", "fg"),
+                ("saving", f"${j.get('saving_usd', 0):.6f}", "ok" if j.get("saving_usd") else "muted"),
+            ],
+        ))
+    total_save = sum(j.get("saving_usd", 0) for j in q_list)
+    win_str = _window_state()
+
+    tabs = [
+        TUI.TabSpec(
+            name="Providers",
+            badge=str(len(prov_items)),
+            items=prov_items,
+            list_title="Providers",
+            active_count=ready_count,
+            signal_role="ok" if ready_count else "warning",
+            empty_hint="No providers configured in catalog/buckets.json.",
+        ),
+        TUI.TabSpec(
+            name="Models",
+            badge=str(len(model_items)),
+            items=model_items,
+            list_title="Models (Enter to pin, u to unpin)",
+            empty_hint="No models for selected providers.",
+            signal_role="info",
+        ),
+        TUI.TabSpec(
+            name="Budgets",
+            badge=str(len(budget_items)),
+            items=budget_items,
+            list_title="Budgets & shadow prices",
+            empty_hint="No budget buckets found.",
+            summary_lines=budget_summary,
+            signal_role="warning" if any(b.get("warn_level") for b in led.get("buckets", [])) else None,
+        ),
+        TUI.TabSpec(
+            name="Queue",
+            badge=str(ready_q) if ready_q else str(len(q_items)),
+            items=q_items,
+            list_title=f"Deferrable queue ({win_str})" if win_str else "Deferrable queue",
+            empty_hint="Queue empty. Add work with: router queue add \"<task>\" --tier batch",
+            summary_lines=[
+                ("total saving", f"${total_save:.6f}", "ok"),
+                ("window", win_str or "n/a", "info"),
+            ],
+            signal_role="ok" if ready_q else None,
+        ),
+    ]
+    status_top = f"proxy {proxy_st}" + (" | daemon" if daemon_up else "")
+    status_role = "ok" if proxy_st == "up" else ("warning" if proxy_st == "degraded" else "muted")
+    return tabs, status_top, status_role
+
+
+def cmd_tui(open_shell: bool = True) -> int:
+    """Fullscreen jobctl-style interactive dashboard."""
+    ensure_build()
+    ensure_catalog()
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return dashboard()
+
+    def on_enter(tab_i: int, item: TUI.ListItem | None) -> str | None:
+        if item is None:
+            return None
+        if tab_i == 0:
+            # Toggle provider on Enter
+            prof = read_profile()
+            _, reg = load_catalog()
+            cfgs = provider_cfgs(reg)
+            cur = _provider_order(cfgs) if prof is None else list(prof)
+            if item.value in cur:
+                cur = [x for x in cur if x != item.value]
+            else:
+                cur = cur + [item.value]
+            write_profile([x for x in _provider_order(cfgs) if x in cur])
+            return "refresh"
+        if tab_i == 1:
+            provider = item.value.split("/", 1)[0]
+            write_pin(item.value, provider)
+            return "refresh"
+        return None
+
+    def on_space(tab_i: int, item: TUI.ListItem | None) -> str | None:
+        if tab_i == 0 and item is not None:
+            return on_enter(tab_i, item)
+        return None
+
+    def on_unpin(_tab_i: int, _item: TUI.ListItem | None) -> str | None:
+        write_pin("", "")
+        return "refresh"
+
+    palette = [
+        ("shell", "open the interactive chat shell", lambda: "shell"),
+        ("setup", "open the provider multi-select", lambda: "setup"),
+        ("pick", "open the provider -> model picker", lambda: "pick"),
+        ("unpin", "clear the pinned model (auto-route)", lambda: (write_pin("", ""), "refresh")[1]),
+        ("rebalance", "recompute LP-dual shadow prices", lambda: (router("rebalance"), "refresh")[1]),
+        ("refresh", "reload catalog, ledger and queue", lambda: "refresh"),
+        ("quit", "exit dashboard", lambda: "quit"),
+    ]
+
+    # Keep the dashboard open across setup/pick/shell detours; only q/quit exits.
+    while True:
+        result = TUI.run_dashboard(
+            load_tabs=_load_tui_tabs,
+            actions={"enter": on_enter, "space": on_space, "u": on_unpin},
+            palette_commands=palette,
+        )
+        if result == "shell":
+            if not open_shell:
+                return 0
+            # main() owns the proxy lifecycle once the dashboard exits.
+            repl(keep_alive=True)
+            continue
+        if result == "setup":
+            cmd_setup([])
+            continue
+        if result == "pick":
+            cmd_pick([])
+            continue
+        return 0
 
 def cmd_setup(argv: list[str]) -> int:
     """Which providers do you actually have? Writes data/profile.json."""
@@ -713,16 +950,6 @@ def cmd_setup(argv: list[str]) -> int:
     models, reg = load_catalog()
     cfgs = provider_cfgs(reg)
     order = _provider_order(cfgs)
-
-    rows = []
-    for p in order:
-        c = cfgs[p]
-        mark = "  (manual)" if c.get("manual") else ""
-        rows.append((
-            f"{p:<11} {funding_note(reg, p):<28} {len(models_of(models, p)):>3} models   "
-            f"{provider_hint(c)}{mark}",
-            p,
-        ))
 
     current = read_profile()
     if current is None:
@@ -732,11 +959,14 @@ def cmd_setup(argv: list[str]) -> int:
         say("not a TTY - edit data/profile.json directly, e.g. {\"providers\": [\"bedrock\"]}")
         return 2
 
-    sel = _ui_multiselect(
-        "routerctl - which providers do you have?",
-        rows,
-        "[space] toggle   [a] all   [enter] save   [q] cancel",
+    pin = read_pin()
+    items = [_provider_item(p, cfgs[p], reg, models, pin=pin, prof=current) for p in order]
+    sel = TUI.run_multiselect(
+        "Which providers do you have?",
+        items,
         list(current),
+        status_top="setup",
+        tab_label="1 Providers",
     )
     if sel is None:
         say("cancelled")
@@ -858,91 +1088,6 @@ def ensure_key(provider: str, cfg: dict, interactive: bool = True, provided: str
     return True
 
 
-def _read_arrow(stdscr) -> str | None:
-    """Decode an ESC-prefixed arrow sequence that terminfo did not translate.
-    Returns 'up' / 'down', or None if it was a bare ESC (cancel)."""
-    import curses
-
-    stdscr.timeout(30)
-    try:
-        b1 = stdscr.getch()
-        b2 = stdscr.getch()
-    finally:
-        stdscr.timeout(-1)
-    if b1 == ord("[") and b2 in (ord("A"), ord("B")):
-        return "up" if b2 == ord("A") else "down"
-    return None
-
-
-def _ui_select(title: str, rows: list[tuple[str, str]], footer: str,
-               dim: set[str] | None = None, on_space=None) -> str | None:
-    """Arrow-key list with type-to-filter. `dim` values render greyed out;
-    if `on_space` is given, space toggles that row."""
-    import curses
-
-    def run(stdscr):
-        try:
-            curses.curs_set(0)
-        except Exception:
-            pass
-        stdscr.keypad(True)  # translate arrow escape sequences into KEY_UP/KEY_DOWN
-        idx, top, query = 0, 0, ""
-        while True:
-            view = [r for r in rows if query.lower() in r[0].lower()] if query else rows
-            if not view:
-                view = rows
-            idx = max(0, min(idx, len(view) - 1))
-            stdscr.erase()
-            h, w = stdscr.getmaxyx()
-            stdscr.addnstr(0, 0, title.ljust(w - 1), w - 1, curses.A_BOLD)
-            if query:
-                stdscr.addnstr(1, 0, f"filter: {query}".ljust(w - 1), w - 1, curses.A_DIM)
-            body = max(1, h - 3)
-            if idx < top:
-                top = idx
-            if idx >= top + body:
-                top = idx - body + 1
-            for i in range(body):
-                j = top + i
-                if j >= len(view):
-                    break
-                label, value = view[j][0], view[j][1]
-                if j == idx:
-                    attr = curses.A_REVERSE
-                elif dim and value in dim:
-                    attr = curses.A_DIM
-                else:
-                    attr = curses.A_NORMAL
-                stdscr.addnstr(2 + i, 0, " " + label.ljust(w - 2), w - 1, attr)
-            stdscr.addnstr(h - 1, 0, footer.ljust(w - 1), w - 1, curses.A_DIM)
-            stdscr.refresh()
-            ch = stdscr.getch()
-            if ch in (curses.KEY_UP, ord("k")):
-                idx -= 1
-            elif ch in (curses.KEY_DOWN, ord("j")):
-                idx += 1
-            elif ch == 27:
-                a = _read_arrow(stdscr)
-                if a == "up":
-                    idx -= 1
-                elif a == "down":
-                    idx += 1
-                else:
-                    return None
-            elif ch in (curses.KEY_ENTER, 10, 13):
-                return view[idx][1]
-            elif ch == ord("q"):
-                return None
-            elif ch == ord(" ") and on_space is not None:
-                on_space(view[idx][1])
-            elif ch in (curses.KEY_BACKSPACE, 127, 8):
-                query, idx = query[:-1], 0
-            elif 32 <= ch < 127:
-                query, idx = query + chr(ch), 0
-
-    return curses.wrapper(run)
-
-
 def cmd_pick(args: list[str]) -> int:
     load_env()
     models, reg = load_catalog()
@@ -977,34 +1122,40 @@ def cmd_pick(args: list[str]) -> int:
             say("not a TTY - use `routerctl pick --list` or `routerctl pick --select <ref>`")
             return 2
         pin = read_pin()
-        dim: set[str] = set()
 
-        def build_rows() -> list[tuple[str, str]]:
+        def build_items() -> list[TUI.ListItem]:
             prof = read_profile()
-            dim.clear()
-            out = [("Auto - let the router choose", "__auto__")]
+            out: list[TUI.ListItem] = [
+                TUI.ListItem(
+                    value="__auto__",
+                    title="Auto - let the router choose",
+                    subtitle="expiry-first, cheapest capable model per task",
+                    status="ok" if not pin else "info",
+                    badge="active" if not pin else "",
+                    inspector_title="Automatic routing",
+                    inspector_lines=[
+                        ("mode", "automatic (no pin)", "ok"),
+                        ("policy", "expiry-first shadow pricing (LP dual)", "fg"),
+                        ("session", "cheapest candidate; warm cache exemption", "muted"),
+                        ("tiers", "per-provider flex / batch when deferred", "muted"),
+                    ],
+                )
+            ]
             for p in order:
-                ok = selected(p, prof)
-                if not ok:
-                    dim.add(p)
-                marks = []
-                if pin.startswith(p + "/"):
-                    marks.append("<- pinned")
-                if not ok:
-                    marks.append("(not selected)")
-                if cfgs[p].get("manual"):
-                    marks.append("manual")
-                suffix = ("   " + "  ".join(marks)) if marks else ""
-                n = len(models_of(models, p))
-                out.append((
-                    f"{p:<11} {funding_note(reg, p):<28} {n:>3} models   "
-                    f"{provider_hint(cfgs[p])}{suffix}",
-                    p,
-                ))
-            out.append(("+ add / remove providers...", "__setup__"))
+                out.append(_provider_item(p, cfgs[p], reg, models, pin=pin, prof=prof))
+            out.append(TUI.ListItem(
+                value="__setup__",
+                title="+ add / remove providers...",
+                subtitle="open the provider multi-select (data/profile.json)",
+                status="accent",
+                glyph="+",
+                inspector_title="Provider setup",
+                inspector_lines=[
+                    ("action", "choose which providers you actually have", "accent"),
+                    ("file", "data/profile.json", "muted"),
+                ],
+            ))
             return out
-
-        rows = build_rows()
 
         def toggle_space(value: str) -> None:
             if value in ("__auto__", "__setup__"):
@@ -1013,12 +1164,13 @@ def cmd_pick(args: list[str]) -> int:
             cur = _provider_order(cfgs) if prof is None else list(prof)
             cur = [x for x in cur if x != value] if value in cur else cur + [value]
             write_profile([x for x in _provider_order(cfgs) if x in cur])
-            rows[:] = build_rows()
 
-        picked = _ui_select(
-            "routerctl - pick a provider", rows,
-            "[up/down] move  [space] enable/disable  [enter] open  [type] filter  [q] cancel",
-            dim=dim, on_space=toggle_space,
+        picked = TUI.run_select(
+            "Pick a provider",
+            build_items,
+            status_top="pick",
+            tab_label="1 Providers",
+            on_space=toggle_space,
         )
         if picked is None:
             return 1
@@ -1037,12 +1189,13 @@ def cmd_pick(args: list[str]) -> int:
             if ref is None:
                 return 1
         else:
-            mrows = [
-                (f"{m['ref']:<46} cap {m['cap']:<3} ${m['in']:>5.2f}/${m['out']:>5.2f}", m["ref"])
-                for m in models_of(models, picked)
-            ]
-            ref = _ui_select(f"routerctl - {picked} - pick a model", mrows,
-                             "[up/down] move   [enter] select   [type] filter   [q] back")
+            m_items = [_model_item(m, reg, pin=pin) for m in models_of(models, picked)]
+            ref = TUI.run_select(
+                f"{picked} - pick a model",
+                lambda: m_items,
+                status_top=picked,
+                tab_label="2 Models",
+            )
             if ref is None:
                 return 1
 
@@ -1346,7 +1499,7 @@ def cmd_status() -> int:
         say(line)
     if facts["proxy"] == "down":
         say("")
-        say(R.kv("start", R.accent("routerctl") + R.muted("   (builds, starts the proxy, opens the shell)")))
+        say(R.kv("start", R.accent("routerctl") + R.muted("   (builds, starts the proxy, opens the dashboard)")))
     say("")
     return 0
 
@@ -1505,8 +1658,9 @@ def cmd_theme(argv: list[str]) -> int:
             say(f"unknown theme {name!r}. Run `routerctl theme` to list choices.")
             return 1
         path = THEME.save_theme(found)
-        # Re-render with the new theme rather than describing it.
-        THEME.configure("always" if "--color=always" in argv else "auto", found.name)
+        # Re-render with the new theme rather than describing it, keeping the
+        # colour mode the run started with.
+        THEME.configure("always" if "--color=always" in argv else p.mode, found.name)
         global C
         C = _palette()
         say(f"  {R.mark('ok')} theme set to {R.strong(found.name)}")
@@ -1518,7 +1672,7 @@ def cmd_theme(argv: list[str]) -> int:
     rows = []
     for t in THEME.THEMES:
         swatch = "".join(
-            THEME.Painter(t, "always").paint("###", role) for role in ("accent", "info", "ok", "warning", "error")
+            THEME.Painter(t, p.mode).paint("###", role) for role in ("accent", "info", "ok", "warning", "error")
         )
         mark = R.mark("ok") if t.name == p.theme.name else "  "
         kind = R.muted("light") if t.light else R.muted("dark ")
@@ -1577,6 +1731,9 @@ def main() -> int:
     if argv and argv[0] == "theme":
         return cmd_theme(argv[1:])
 
+    if argv and argv[0] in ("tui", "ui", "board"):
+        return cmd_tui()
+
     if argv and argv[0] == "pick":
         return cmd_pick(argv[1:])
     if argv and argv[0] == "setup":
@@ -1631,7 +1788,9 @@ def main() -> int:
     ensure_catalog(force=ns.refresh)
     ensure_config(force=ns.refresh)
 
-    if not ns.no_repl and sys.stdin.isatty():
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+
+    if not ns.no_repl and interactive:
         if read_profile() is None:
             say(f"{C['ye']}first run{C['r']} - tell me which providers you actually have")
             cmd_setup([])
@@ -1649,8 +1808,14 @@ def main() -> int:
         say(f"  {C['dim']}stop it with: routerctl down{C['r']}")
         say("")
         return 0
-    # Show the board before the prompt, so you land somewhere rather than in a
-    # bare `you>` with no indication of what is running or what you have left.
+    if interactive:
+        # The fullscreen dashboard is the default landing spot, like jobctl.
+        rc = cmd_tui()
+        if not ns.keep_alive:
+            stop_routerd()
+            stop_proxy()
+        return rc
+    # Non-TTY: stay on the static, pipe-safe board, then fall into the shell.
     dashboard()
     repl(keep_alive=ns.keep_alive)
     return 0
