@@ -7,6 +7,15 @@ zig build -Doptimize=ReleaseSafe
 python3 bench/hotpath.py
 ```
 
+To reproduce the policy numbers below, generate the trace first: it is synthetic
+and committed as a generator rather than as data, so a clean checkout can still
+reproduce every figure.
+
+```bash
+python3 bench/trace.py        # writes the synthetic demand trace to data/log.ndjson
+router backtest               # then replay it
+```
+
 ## The hot path
 
 Every inference request touches the brain **twice**: the pre-call hook spawns
@@ -26,6 +35,11 @@ Measured on this machine (`bench/hotpath.py`):
 So the brain adds ~**5.2 ms per request**, and -- since the ledger became
 append-only -- that no longer degrades as history accumulates. It is all process
 spawn; see P0 #3.
+
+Re-measured after the per-provider tier change (which adds one hash lookup per
+candidate inside `ranked`): `pick` p50 **2.70 ms**, `head` **2.57 ms**, `record`
+flat at 2.57-2.64 ms, 64/64 concurrent records. Unchanged within run-to-run noise,
+because the cost is process spawn and not the model scan.
 
 ## P0 -- correctness, before cleverness
 
@@ -124,11 +138,63 @@ tokens the provider billed as a cache read, and `router ledger` reports it:
 cache: 9000 of 20000 input tokens served from cache (45.0%)
 ```
 
-### 5. Batch / flex scheduling
+### 5. Batch / flex scheduling - routing half **done**
 
-Flex and batch tiers run ~**50 % cheaper**. Deferrable work (overnight jobs, bulk
-summaries, test triage) should be *time-shifted* to them. That needs a queue and
-a scheduler -- but it halves the cost of everything that isn't interactive.
+Flex and batch tiers run ~**50 % cheaper**, so deferrable work (overnight jobs,
+bulk summaries, test triage) should be *time-shifted* to them.
+
+**The design point that makes or breaks this: the multiplier must be per-provider.**
+Scaling every candidate by the same factor leaves the argmin exactly where it was,
+so a **global** tier multiplier is a **no-op for routing** -- it would only shrink
+the number we print, i.e. a saving we could not actually buy. So flex capability is
+declared per provider (`providers.<name>.flex` in `catalog/buckets.json`), and only
+a provider that really offers the tier is discounted. That is what lets a
+flex-capable model overtake a cheaper rival that has no flex tier, and what stops
+the router from pricing a discount it cannot purchase.
+
+The routing half is in: per-provider capability, plus a `--tier` path through
+`pick`, the daemon and the backtest. Measured with `router backtest` over the
+reproducible synthetic trace (`python3 bench/trace.py`: 10 requests, 6 code /
+2 hard / 2 plan, 40k in / 1.5k out):
+
+| tier | session policy | delta |
+|---|---|---|
+| standard | $0.1419 | -- |
+| flex | **$0.0710** | **-50.0%** |
+| batch | $0.0710 | -50.0% |
+
+Per provider, standard -> flex:
+
+| provider | standard | flex | delta | tier |
+|---|---|---|---|---|
+| bedrock | $0.1217 | $0.0710 | -41.7% | flex |
+| alibaba | $0.0202 | $0.0000 | -100.0% | no flex |
+
+Two things are worth reading out of that table.
+
+- The two `hard` turns are where the **routing actually changed**: they sat on
+  `alibaba/qwen3-235b-a22b` at standard (cheaper at list price) and move to
+  `bedrock/qwen.qwen3-235b-a22b-2507-v1:0` at flex. That is the per-provider rule
+  doing work, not accounting.
+- Alibaba's spend does not halve, it goes to **zero** -- Alibaba has no flex tier
+  here, so the router moves the work instead of pretending to discount it. Bedrock's
+  own spend falls 41.7 % rather than 50 % because it absorbed those dearer turns.
+
+The standard rows are **byte-identical** before and after the change (session:
+10 turns / 2 switches / $0.1419 / 280000 cached), which is the regression check --
+asking for no tier changes nothing. Reproduce both:
+
+```bash
+zig build -Doptimize=ReleaseSafe
+python3 bench/trace.py
+router backtest                 # standard, the regression baseline
+router backtest --tier flex     # the deferrable tier
+```
+
+Not done: the **queue**. Time-shifting means holding deferrable work and
+dispatching it to the provider's async batch endpoint. What is in place is the
+pricing and routing half, which is what makes a queue worth building -- a queue
+that dispatched to the wrong model would not save the 50 %.
 
 ### 6. Cascade with verification
 
@@ -147,9 +213,10 @@ rather than a copy of it.
 ```
 BACKTEST over 10 recorded request(s)
   policy       turns  switches   cost (list)    cached
-  session         10         2   $   0.0455    280000
-  greedy          10         2   $   0.0455    280000   +0.0%
-  head            10         0   $   0.4405    320000   +868.8%
+  session         10         2   $   0.1419    280000
+  greedy          10         2   $   0.1419    280000  +0.0%
+  cascade         10         2   $   0.2721    280000  +91.7%
+  head            10         0   $   0.4750    360000  +234.6%
 ```
 
 Scope: list price, credits not modelled, so it isolates routing and cache effects.
@@ -158,10 +225,10 @@ The `cascade` policy (cheap first, escalate on failure) is included, and it is
 **instructive that it loses**:
 
 ```
-  session         10         2   $   0.0455    280000
-  greedy          10         2   $   0.0455    280000   +0.0%
-  cascade         10         2   $   0.0942    280000   +107.3%
-  head            10         0   $   0.4405    320000   +868.8%
+  session         10         2   $   0.1419    280000
+  greedy          10         2   $   0.1419    280000   +0.0%
+  cascade         10         2   $   0.2721    280000  +91.7%
+  head            10         0   $   0.4750    360000  +234.6%
 ```
 
 Escalating costs more than picking once, because a model that only just clears the
@@ -192,5 +259,5 @@ described in [CLI](cli.md) (supply without a quality signal).
 2. ~~daemon bridge~~         (done: 0.146ms vs 2.603ms, 17.8x)
 3. cache-aware routing       (biggest real-money saving)
 4. backtest harness          (makes 3 measurable)
-5. flex/batch scheduler      (~50% off deferrable work)
+5. flex/batch scheduler      (routing done: -50.0%; the queue is next)
 ```
