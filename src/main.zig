@@ -74,7 +74,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     // Ledger state is folded from the append-only log (migrates ledger.json once).
-    const led = try cat.loadLog(arena, io, cat.Paths.log, cat.Paths.ledger, now);
+    const led = try cat.loadLog(arena, io, cat.Paths.log, cat.Paths.ledger, cat.Paths.snapshot, now);
     const lset = cat.readJsonOr(cat.LambdaSet, arena, io, cat.Paths.lambdas, .{});
     const lp: ?*const cat.LambdaSet = if (lset.entries.len > 0) &lset else null;
     const pin = cat.readJsonOr(cat.Pin, arena, io, cat.Paths.pin, .{});
@@ -123,6 +123,9 @@ pub fn main(init: std.process.Init) !void {
         try cmdPool(arena, mfa, reg, led, now, lp, json);
     } else if (std.mem.eql(u8, cmd, "ledger")) {
         cmdLedger(reg, led, now, lp, json);
+    } else if (std.mem.eql(u8, cmd, "compact")) {
+        const c = try cat.compact(arena, io, cat.Paths.log, cat.Paths.snapshot, now, cat.event_window_days);
+        print("compacted: folded {d} old event(s) into {d} bucket(s), kept {d} recent line(s)\n", .{ c.folded, c.buckets, c.kept });
     } else if (std.mem.eql(u8, cmd, "rebalance")) {
         try cmdRebalance(arena, mf, reg, led, io, now, json);
     } else {
@@ -446,6 +449,7 @@ fn printHelp() void {
         \\  pool              best 3 models per task class (+ head)
         \\  ledger            budget buckets, spend, shadow price, warnings
         \\  rebalance         solve the LP dual over recent demand -> shadow prices
+        \\  compact           fold old log events into the snapshot (keeps reads small)
         \\  pin <ref>         force one model (overrides cost routing until unpin)
         \\  unpin             clear the pin, back to automatic routing
         \\  record            --bucket B --model M --class C --in N --out N [--cost USD]
