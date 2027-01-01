@@ -139,6 +139,8 @@ router ledger                   # budgets, spend, lambda, warnings  ([dual] or [
 router rebalance                # solve the LP dual -> shadow prices
 router compact                  # fold old log events into the snapshot
 router backtest [--tier T]      # replay the log under each policy and compare
+router queue add "<task>" ...   # defer work into a cheap tier (see below)
+router queue list | next | done | fail | cancel
 router serve [--socket PATH]    # daemon for the hook (default .run/router.sock)
 router profile                 # which providers are in use
 router session                  # show the active model (session affinity)
@@ -233,7 +235,81 @@ BACKTEST over 10 recorded request(s)
 
 It replays the append-only log, so it describes *your* demand. A clean checkout has
 no log; `python3 bench/trace.py` writes a reproducible synthetic one. The numbers
-above are from that trace -- see [Performance](perf.md#5-batch-flex-scheduling-routing-half-done).
+above are from that trace -- see [Performance](perf.md#5-batch-flex-scheduling-done).
+
+### `queue`: deferrable work
+
+`--tier` decides *where* a turn goes; the queue decides *when*. Anything that can
+wait -- overnight jobs, bulk summaries, test triage -- goes in the queue and is
+released into the cheap tier:
+
+```console
+$ router queue add "summarise every open issue in the tracker" --tier batch
+queued q-1798836396-11  [trivial]  tier batch
+  would use   bedrock/amazon.nova-micro-v1:0  (cap 55)
+  projected   $0.000140 vs $0.000280 interactive  (saves $0.000140)
+  dispatch    router queue next   (or: python3 tools/queue_run.py)
+```
+
+| command | what |
+|---|---|
+| `router queue add "<task>"` | defer a job. `--tier batch\|flex\|standard` (default `batch`), `--in SECONDS` or `--by EPOCH` for a deadline, `--est-in` / `--est-out` to state the size, `--class` if you know it |
+| `router queue list` | every job, its tier, the model it would use, and what waiting saves. `--json` |
+| `router queue next` | what may be dispatched **now**, and why. `--json` for the transport |
+| `router queue done <id> --model M` | close a job and book its spend to the ledger |
+| `router queue fail <id> --note T` | close a job as failed, recording why |
+| `router queue cancel <id>` | drop a job that has not run |
+
+**Two tiers, two behaviours.** `flex` is cheap and available, so it is never held.
+`batch` is the cheapest, and is held until the off-peak window
+(`queue.batch_window_*` in `catalog/buckets.json`, in local time via
+`utc_offset_hours`). That wait *is* the time-shift:
+
+```console
+$ router queue list
+
+DEFERRABLE QUEUE  (10 job(s), 10 pending)
+  id                     state     tier      class   model                                  cost (list)     saving  note
+  q-1798836396-1         pending   batch     code    bedrock/qwen.qwen3-32b-v1:0            $  0.002225 $ 0.002225  outside_window
+  ...
+  ready now: 0  projected saving $0.000000
+  deferring everything pending saves $0.070970 against running it interactively
+  batch window (UTC 22:00-6:00) opens in 2h
+```
+
+**A deadline beats a discount.** A job that cannot afford to wait for the window is
+promoted to a tier that runs immediately, rather than arriving too late:
+
+```console
+$ router queue add "summarise the incident timeline" --tier batch --in 600
+$ router queue next
+
+READY TO DISPATCH (1 job(s), projected saving $0.000140)
+  q-1798836396-11  [trivial] tier flex (deadline_promoted)
+      bedrock/amazon.nova-micro-v1:0  $0.000140  (interactive $0.000280, saves $0.000140)
+```
+
+Dispatching is not the engine's job, because it depends on which provider you are
+actually talking to. `tools/queue_run.py` is the loop, and the submission step is a
+command you supply:
+
+```bash
+python3 tools/queue_run.py --dry-run                  # show the plan, change nothing
+python3 tools/queue_run.py --cmd './submit.sh'        # pipe each job to your script
+python3 tools/queue_run.py --cmd '...' --max 5        # dispatch at most 5
+```
+
+Each job arrives on the dispatcher's stdin as one JSON object. The dispatcher must
+print a JSON object with at least `{"model": "<provider>/<id>"}`, and may add
+`{"cost": 0.012, "cached_tok": 1234}`. The job is then closed with
+`router queue done`, which books the spend to the ledger -- so work the queue ran
+still shows up in the budgets the shadow prices come from. A dispatcher that exits
+non-zero, or prints no model, **fails** the job with the reason recorded instead of
+losing it.
+
+The queue is an append-only log (`data/queue.ndjson`), folded on read, like the
+spend ledger. `router queue done` writes the spend into `data/log.ndjson`, so the
+queue and the router share one view of what has been spent.
 
 ### `ledger`
 
