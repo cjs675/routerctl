@@ -122,7 +122,8 @@ wanted.
 
 Three parts, all now in place:
 
-- **Affinity** keeps the same model across a conversation, which preserves the cache.
+- **Affinity** keeps the same model across a conversation *while that is the
+  cheapest thing to do*, which preserves the cache.
 - **Affinity expires** (`cache_ttl_seconds`, default 300 s) - past the cache TTL
   there is nothing to preserve, so we take the cheapest capable model instead of
   defending a cold prefix. Swap reason `cache_cold`.
@@ -131,12 +132,47 @@ Three parts, all now in place:
   rate) against moving (prefix re-paid at full price) and moves only when a cold
   rival is cheaper anyway. Swap reason `cache_value`.
 
+The cache exemption is the *only* reason to stay on a model that is not the
+cheapest. Everything else takes the cheapest candidate -- see
+[Design](design.md#8-the-session-cheapest-wins-with-a-cache-exemption).
+
 Cache hits are **observed** rather than assumed: the hooks record how many input
 tokens the provider billed as a cache read, and `router ledger` reports it:
 
 ```
 cache: 9000 of 20000 input tokens served from cache (45.0%)
 ```
+
+#### The session default: cheapest wins
+
+The default used to hold the session model whenever it was merely *healthy*, which
+is not the same as cheap. It now takes the cheapest candidate and stays only when
+staying is genuinely cheaper -- the cache exemption above, or the session model
+being the cheapest anyway. Swap reason `cheaper` when there was no cache to give up.
+
+The reference trace does **not** exercise this: on it, every turn's cheapest model
+stays cheapest, so `router backtest` reports the identical `$0.1419` before and
+after. The cost was latent, not absent, and it shows up the moment a credit starts
+to drain mid-conversation. Measured, both binaries against the same state:
+
+```bash
+rm -f data/session.json data/log.ndjson
+router newsession
+router pick "refactor the ledger fold and fix the race"          # session -> alibaba/qwen3-235b-a22b
+router record --bucket alibaba_credit --model alibaba/qwen3-235b-a22b \
+              --class hard --in 40000 --out 1500 --cost 7        # that credit is now draining
+router ledger | grep alibaba_credit     # lam 1.00: no longer free
+router pick "refactor the ledger fold and fix the race"          # what happens now?
+```
+
+| | session model | lambda | effective |
+|---|---|---|---|
+| before | `alibaba/qwen3-235b-a22b` (held) | 1.000 | $0.001762 |
+| after | `bedrock/qwen.qwen3-235b-a22b-2507-v1:0` | 0.000 | **$0.000000** |
+
+`swapped from alibaba/qwen3-235b-a22b (cheaper)`. The draining credit was still
+being spent while an untouched, genuinely free one sat there: a 100 % overspend on
+every turn of that session, invisible until now.
 
 ### 5. Batch / flex scheduling - **done**
 
