@@ -138,6 +138,7 @@ router pool                     # best 3 models per task class
 router ledger                   # budgets, spend, lambda, warnings  ([dual] or [heur])
 router rebalance                # solve the LP dual -> shadow prices
 router compact                  # fold old log events into the snapshot
+router serve [--socket PATH]    # daemon for the hook (default .run/router.sock)
 router profile                 # which providers are in use
 router session                  # show the active model (session affinity)
 router newsession               # forget the session; next pick starts fresh
