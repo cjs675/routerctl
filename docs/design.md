@@ -148,23 +148,64 @@ fresh dual value and falls back to the heuristic when there is none.
     The binding credit is priced at the cash rate ($\pi=1$, i.e. *no longer
     free*), so the router moves off it to the slack Bedrock credit.
 
-## 5. Functions
+## 5. Service tiers: flex and batch
+
+A provider's flex/batch tier is the *same* model at a lower price for work that can
+wait. It enters the model as a per-provider price multiplier $\tau_{p(m)}(t)$:
+
+$$
+c_m = p_m\,\tau_{p(m)}(t)\,\lambda_{b(m)},
+\qquad
+\tau_p(t) =
+\begin{cases}
+1 & t = \text{standard}\\[2pt]
+\rho_t & p \text{ offers tier } t\\[2pt]
+1 & \text{otherwise}
+\end{cases}
+$$
+
+with $\rho_{\text{flex}} = \rho_{\text{batch}} = 0.5$, read from `tiers` in
+`catalog/buckets.json`. Whether a provider offers a tier is a declaration, not a
+guess: `providers.<name>.flex`.
+
+**Why the multiplier must be per provider.** Write it as a *global* factor $\tau$
+applied to every candidate. Then
+
+$$
+\arg\min_m \; \tau\,p_m\lambda_{b(m)} \;=\; \arg\min_m \; p_m\lambda_{b(m)}
+$$
+
+because $\tau > 0$ scales every term equally. A global multiplier cannot change a
+single routing decision -- it only shrinks the number we print, which is a saving
+we could not actually buy. Making $\tau$ depend on $p(m)$ is what turns the tier
+into a decision: a flex-capable model can now overtake a cheaper rival that has no
+flex tier, and a provider without the tier is never discounted. The trap is pinned
+by a test (`a global tier multiplier cannot change the ranking`).
+
+**Deferrable work drops affinity.** `planTurn` normally keeps the session model to
+protect a warm prefix. For $t \ne \text{standard}$ it does not: a batch job is not a
+conversation, there is no warm cache to defend, and holding affinity would stop the
+router ever reaching the cheaper tier. Swap reason `deferred`.
+
+## 6. Functions
 
 | function | file | what |
 |---|---|---|
 | `classify(text) -> TaskClass` | `src/core.zig` | keyword classifier, no tokens |
 | `barFor(class, reg) -> u8` | `src/policy.zig` | capability bar for a class |
 | `cashCost(m, est) -> f64` | `src/policy.zig` | $\frac{t_{\text{in}}p_{\text{in}} + t_{\text{out}}p_{\text{out}}}{10^6}$ |
+| `tieredCashCost(m, est, mul) -> f64` | `src/policy.zig` | `cashCost` after the tier multiplier |
 | `lambda(b, st, now, ov) -> f64` | `src/policy.zig` | heuristic shadow price |
 | `lambdaOf(..., lset) -> f64` | `src/policy.zig` | dual value if fresh, else heuristic |
 | `viable(b, st) -> bool` | `src/policy.zig` | bucket not exhausted |
-| `effectiveCost(m, lambda, est) -> Usd` | `src/policy.zig` | $c_m = p_m \lambda$, typed |
+| `effectiveCost(m, lambda, est, mul) -> Usd` | `src/policy.zig` | $c_m = p_m\tau\lambda$, typed |
+| `tierMultiplier(provider, tier) -> f64` | `src/catalog.zig` | $\tau$: 1.0 unless the provider offers the tier |
 | `ranked(...) -> []Choice` | `src/policy.zig` | viable and $\ge$ bar, sorted by $c_m$ |
 | `pick(...) -> ?Choice` | `src/policy.zig` | `ranked()[0]` |
 | `rebalance(...) -> RebReport` | `src/policy.zig` | dual ascent -> $\pi$ |
 | `utilization(...)`, `warnLevel(...)` | `src/policy.zig` | quota meter + warnings |
 
-## 6. Session affinity and graceful swap
+## 7. Session affinity and graceful swap
 
 A stateless API sends the whole conversation on every request, so *every request
 is a turn boundary* -- a swap between turns is seamless because the history is
@@ -196,6 +237,7 @@ out.
 | `unavailable` | current model is gone from the catalog |
 | `cache_cold` | session was idle longer than the prompt cache survives |
 | `cache_value` | a cold rival is cheaper even after paying to re-prefill it |
+| `deferred` | the turn is deferrable, so affinity was dropped to reach the tier |
 
 Two safety properties:
 
@@ -208,7 +250,7 @@ Provider rate-limit headers (`X-RateLimit-Remaining`, `-Reset`) are observed
 after each call and stored in the ledger, which is what makes utilisation -- and
 therefore `draining` -- trustworthy for request-limited buckets.
 
-## 7. Types and purity
+## 8. Types and purity
 
 The policy layer is deliberately pure: total functions over immutable inputs
 (`models`, `registry`, `ledger`, `clock`), no globals, no IO, no allocation in the
