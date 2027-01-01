@@ -174,5 +174,6 @@
   85
  ],
  "drain_threshold": 90,
- "bedrock_guardrail_alert_pct": 80
+ "bedrock_guardrail_alert_pct": 80,
+ "cache_ttl_seconds": 300
 }
