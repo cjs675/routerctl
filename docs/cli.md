@@ -7,7 +7,7 @@ Two entry points: `router` (the engine) and `routerctl` (the control plane).
 The one command you need.
 
 ```bash
-./routerctl install             # one-time: put `routerctl` on PATH
+./routerctl install             # one-time: put `routerctl` and `router` on PATH
 routerctl                       # build + refresh + start proxy + shell
 routerctl setup                 # which providers do you actually have?
 routerctl pick                  # the model picker (provider -> model -> api key)
