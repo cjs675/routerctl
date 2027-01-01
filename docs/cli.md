@@ -7,14 +7,15 @@ Two entry points: `router` (the engine) and `routerctl` (the control plane).
 The one command you need.
 
 ```bash
-./routerctl                     # build + refresh + start proxy + shell
-./routerctl pick                # the model picker (provider -> model -> api key)
-./routerctl unpin               # drop a pinned model, back to automatic routing
-./routerctl doctor              # check the environment
-./routerctl status              # proxy up/down + health
-./routerctl down                # stop the proxy
-./routerctl chat                # shell only (assume the proxy is up)
-./routerctl head | pool | ledger | rebalance   # passthrough to router
+./routerctl install             # one-time: put `routerctl` on PATH
+routerctl                       # build + refresh + start proxy + shell
+routerctl pick                  # the model picker (provider -> model -> api key)
+routerctl unpin                 # drop a pinned model, back to automatic routing
+routerctl doctor                # check the environment
+routerctl status                # proxy up/down + health
+routerctl down                  # stop the proxy
+routerctl chat                  # shell only (assume the proxy is up)
+routerctl head | pool | ledger | rebalance   # passthrough to router
 ```
 
 Flags: `--build` (force a rebuild), `--refresh` (force a catalog refresh),
@@ -22,7 +23,7 @@ Flags: `--build` (force a rebuild), `--refresh` (force a catalog refresh),
 
 ### Picking a model
 
-`./routerctl pick` opens an arrow-key picker:
+`routerctl pick` opens an arrow-key picker:
 
 ```
 ✨ Auto - let the router choose
@@ -38,15 +39,15 @@ Arrow keys to move, type to filter, Enter to open a provider, then pick a model
 
 Picking a model **pins** it: the router will use it, and still falls back to
 automatic routing if that model's budget runs out. Clear it with
-`./routerctl unpin`, or choose **Auto** in the picker.
+`routerctl unpin`, or choose **Auto** in the picker.
 
 Non-interactive / scriptable:
 
 ```bash
-./routerctl pick --list                          # list providers and models
-./routerctl pick --select bedrock/openai.gpt-6.1-terra
-./routerctl pick --select openrouter/x --key sk-or-...   # set the key too
-./routerctl pick --auto                          # clear the pin
+routerctl pick --list                          # list providers and models
+routerctl pick --select bedrock/openai.gpt-6.1-terra
+routerctl pick --select openrouter/x --key sk-or-...   # set the key too
+routerctl pick --auto                          # clear the pin
 ```
 
 ### The shell
@@ -129,5 +130,5 @@ fallback (no `router rebalance` has run, or it is stale).
 ## Local docs
 
 ```bash
-./routerctl docs                # serve this site at http://127.0.0.1:8000
+routerctl docs                  # serve this site at http://127.0.0.1:8000
 ```
