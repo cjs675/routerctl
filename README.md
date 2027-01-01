@@ -10,7 +10,7 @@ routes only over those.
 [![site](https://img.shields.io/badge/docs-cjs675.github.io%2Frouterctl-blue)](https://cjs675.github.io/routerctl/)
 
 ```bash
-routerctl          # build + start the proxy + interactive shell, all in one
+routerctl          # build + start the proxy + fullscreen dashboard, all in one
 ```
 
 The point is not "cheapest per token". Every provider budget here is a different
@@ -45,22 +45,30 @@ trace. See [Performance](docs/perf.md#5-batch-flex-scheduling-done).
 
 ## The interface
 
-`routerctl` is the control plane, and it is meant to be looked at. Bare `routerctl`
-opens a **board** -- what is running, what each credit has left, what deferring your
-queued work would save -- then drops you into a shell where `:` opens a command
-palette.
+`routerctl` is the control plane, and it is meant to be looked at. It ships a
+zero-dependency truecolor terminal UI modelled on `jobctl`: a gradient
+half-block wordmark, a live 3D twisted ribbon shader projected onto Braille dots,
+rounded split panes with a live inspector, nine themes, and a command palette.
 
 ```bash
+routerctl tui                   # fullscreen dashboard: providers, models, budgets, queue
+routerctl setup                 # provider multi-select with live ribbon & inspector
+routerctl pick                  # provider -> model picker with capability & cache inspector
 routerctl theme                 # list themes
 routerctl theme "tokyo night"   # set one; it persists
 routerctl ledger                # budgets as a table, with usage meters
 ```
 
-Nine themes ship, including light ones for daylight terminals. Colour is **only
-emitted when it belongs there**: `NO_COLOR` is honoured, a piped stdout is left
-clean (`routerctl doctor > file` writes no escape bytes), and `--color=always`
-overrides both when you want it anyway. The engine stays plain text on purpose --
-it is the scripting surface; the control plane is the human one.
+Nine themes ship, including light ones for daylight terminals. Press `t` inside
+any screen to cycle themes live, `v` to pause motion (or set
+`ROUTERCTL_NO_MOTION=1`), `/` to filter, `Enter` to pin a model, and `Ctrl+P`
+(or `:`) for the command palette. The dashboard tabs toggle providers and unpin
+models without leaving the screen, and `s` drops into the chat shell. Colour is
+**only emitted when it belongs there**: `NO_COLOR` is honoured when non-empty, a
+piped stdout is left clean (`routerctl doctor > file` writes no escape bytes),
+and `--color=always` overrides both when you want it anyway. The engine stays
+plain text on purpose -- it is the scripting surface; the control plane is the
+human one.
 
 Routing decides *where* a turn goes; it cannot decide *when*. So there is a queue
 for work that can wait:
@@ -86,15 +94,15 @@ uv pip install "litellm[proxy]"     # 1. the transport that talks to providers
 routerctl                           # 3. go
 ```
 
-Then just talk to it:
+`routerctl` builds the engine, works out the cheapest model that can do the job,
+starts the proxy in the background and opens the fullscreen dashboard. Press `s`
+for the chat shell, or pick **shell** from the command palette:
 
 ```
 you> write me a haiku about caching
 ```
 
-`routerctl` builds the engine, works out the cheapest model that can do the job,
-starts the proxy in the background and drops you in a shell. Type `/help` for the
-other commands, `/quit` to leave.
+Type `/help` for the other commands, `/quit` to leave.
 
 **Do I need an API key?** Yes, one. The first run asks which providers you have,
 then asks for the key and saves it. Pick whichever one you have.
@@ -121,7 +129,8 @@ everything.
   gives you a shell.
 
 Restarting from cold? `routerctl` builds, refreshes the catalog, starts the
-proxy in the background, and drops you into a shell -- no second terminal.
+proxy in the background, and opens the fullscreen dashboard (press `s` for the
+shell) -- no second terminal.
 
 Point your editor at it with `routerctl clients`.
 
@@ -143,7 +152,7 @@ Change history, the current state of the project and what is left to do:
 
 ```
 routerctl                  control plane (one command)
-py/routerctl/              its presentation layer: theme, render, chrome
+py/routerctl/              its presentation layer: theme, render, chrome, motion, tui
 src/core.zig               classifier
 src/catalog.zig            typed catalog + ledger + lambda-set I/O
 src/policy.zig             lambda, effective cost, bars, ranked/pick, rebalance (LP dual)
