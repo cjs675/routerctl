@@ -66,7 +66,8 @@ routerctl                           # or: ./litellm/run.sh
 
 Then point any OpenAI-compatible client at `http://127.0.0.1:4000` with
 `Authorization: Bearer $LITELLM_MASTER_KEY`. Because the hook rewrites the model
-on every call, clients can just send `model: "auto"`.
+on every call, clients can just send `model: "auto"`. `routerctl clients` prints
+the exact steps per tool and can write the universal env vars for you.
 
 The whole thing is managed for you by [`routerctl`](cli.md#routerctl) — no second
 terminal.
