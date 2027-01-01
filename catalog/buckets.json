@@ -1,0 +1,149 @@
+{
+ "_comment": "Provider + budget registry. 'buckets' are the unit of credit accounting. kind drives the shadow-price (lambda): cash=1.0, prepaid_credit=probability-you-would-otherwise-use-it (expiry-aware), subscription/free_quota=sunk (~0). bucket_rules override the per-provider default when a model is billed differently.",
+ "providers": {
+  "openrouter": {
+   "kind": "aggregator",
+   "base_url": "https://openrouter.ai/api/v1",
+   "api_key_env": "OPENROUTER_API_KEY",
+   "litellm_prefix": "openrouter",
+   "price_source": "live:openrouter"
+  },
+  "bedrock": {
+   "kind": "direct",
+   "region": "us-east-2",
+   "litellm_prefix": "bedrock",
+   "price_source": "live:aws-pricelist",
+   "auth": "aws-iam",
+   "note": "Native models are covered by the $100 free-plan credit. Anthropic Claude is billed via AWS Marketplace and is NOT covered -> separate 'bedrock_spend' bucket. Free plan expires 2027-07-01 or when credits hit zero."
+  },
+  "alibaba": {
+   "kind": "direct",
+   "base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+   "api_key_env": "DASHSCOPE_API_KEY",
+   "litellm_prefix": "dashscope",
+   "price_source": "static",
+   "scope": "qwen-models-only"
+  },
+  "gemini": {
+   "kind": "direct",
+   "base_url": "https://us-central1-aiplatform.googleapis.com",
+   "api_key_env": "GOOGLE_APPLICATION_CREDENTIALS",
+   "litellm_prefix": "vertex_ai",
+   "price_source": "static",
+   "note": "Route via Vertex AI, not the Gemini Developer API - GCP credits normally apply to Vertex billing, not AI Studio. VERIFY in the billing console."
+  },
+  "copilot": {
+   "kind": "subscription",
+   "litellm_prefix": "github_copilot",
+   "price_source": "none",
+   "enabled": false,
+   "note": "No official API. Pluggable but disabled. Enable only if you accept the ToS-gray device-flow shim."
+  }
+ },
+ "buckets": [
+  {
+   "id": "openrouter_cash",
+   "provider": "openrouter",
+   "kind": "cash",
+   "granted_usd": 4.0,
+   "expires_at": null,
+   "reset": "none",
+   "overage_allowed": true,
+   "note": "Real money. lambda=1.0. Top-up to >=$10 also raises the free-model daily cap."
+  },
+  {
+   "id": "openrouter_free",
+   "provider": "openrouter",
+   "kind": "free_quota",
+   "granted_usd": 0.0,
+   "expires_at": null,
+   "reset": "daily",
+   "overage_allowed": false,
+   "daily_requests": 1000,
+   "note": "':free' models. $0 cash but rate-limited; caps depend on lifetime top-up."
+  },
+  {
+   "id": "alibaba_credit",
+   "provider": "alibaba",
+   "kind": "prepaid_credit",
+   "granted_usd": 90.0,
+   "expires_at": "2027-04-01",
+   "reset": "none",
+   "overage_allowed": false,
+   "note": "Trial credits. Expire ~90d from signup -> burn first."
+  },
+  {
+   "id": "bedrock_credit",
+   "provider": "bedrock",
+   "kind": "prepaid_credit",
+   "granted_usd": 100.0,
+   "expires_at": "2027-07-01",
+   "reset": "none",
+   "overage_allowed": false,
+   "note": "AWS free-plan credit. Covers native Bedrock models only (Nova/DeepSeek/Llama/Qwen/Mistral/gpt-oss/GLM/Kimi)."
+  },
+  {
+   "id": "bedrock_spend",
+   "provider": "bedrock",
+   "kind": "cash",
+   "granted_usd": null,
+   "expires_at": null,
+   "reset": "none",
+   "overage_allowed": true,
+   "note": "Anthropic Claude on Bedrock = AWS Marketplace = real spend, NOT covered by the $100 credit. lambda=1.0."
+  },
+  {
+   "id": "gemini_credit",
+   "provider": "gemini",
+   "kind": "prepaid_credit",
+   "granted_usd": 80.0,
+   "expires_at": null,
+   "reset": "none",
+   "overage_allowed": false,
+   "note": "GCP developer credits. Expiry unknown -> verify."
+  },
+  {
+   "id": "copilot_quota",
+   "provider": "copilot",
+   "kind": "subscription",
+   "granted_usd": null,
+   "expires_at": null,
+   "reset": "monthly",
+   "overage_allowed": false,
+   "enabled": false,
+   "note": "Sunk subscription. Monthly reset."
+  }
+ ],
+ "bucket_rules": [
+  {
+   "provider": "bedrock",
+   "id_prefix": "anthropic.",
+   "bucket": "bedrock_spend"
+  }
+ ],
+ "tiers": {
+  "standard": 1.0,
+  "flex": 0.5,
+  "batch": 0.5
+ },
+ "class_bars": {
+  "trivial": 55,
+  "code": 70,
+  "hard": 80,
+  "plan": 88
+ },
+ "head_bar": 90,
+ "lambda_overrides": {
+  "cash": 1.0,
+  "free_quota": 0.02,
+  "subscription": 0.1,
+  "prepaid_no_expiry": 0.9
+ },
+ "warn_thresholds": [
+  50,
+  75,
+  85
+ ],
+ "drain_threshold": 90,
+ "bedrock_guardrail_alert_pct": 80
+}
