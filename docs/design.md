@@ -5,8 +5,13 @@ This is the spec behind the engine. Everything here lives in
 
 ## 1. Classification → capability bars
 
-A cheap, allocation-free heuristic maps the prompt to one of four classes, each
-with a **capability bar** $b_k$ (`catalog/buckets.json`):
+First the model set is filtered to the providers in your **profile**
+(`data/profile.json`) — see [CLI](cli.md#which-providers-do-you-have). An absent
+profile means *all* providers, so nothing downstream can ever select a provider
+you do not have.
+
+Then a cheap, allocation-free heuristic maps the prompt to one of four classes,
+each with a **capability bar** $b_k$ (`catalog/buckets.json`):
 
 $$
 k \in \{\text{trivial},\ \text{code},\ \text{hard},\ \text{plan}\},
