@@ -137,6 +137,7 @@ router pick "<task>" [--json]   # classify, then pick  (--est-in / --est-out / -
 router pool                     # best 3 models per task class
 router ledger                   # budgets, spend, λ, warnings  ([dual] or [heur])
 router rebalance                # solve the LP dual → shadow prices
+router compact                  # fold old log events into the snapshot
 router profile                 # which providers are in use
 router session                  # show the active model (session affinity)
 router newsession               # forget the session; next pick starts fresh
@@ -193,6 +194,10 @@ fallback (no `router rebalance` has run, or it is stale).
 ledger view above is folded from it on read. That makes writes O(1) and means
 concurrent writers cannot lose each other's records. A pre-existing
 `data/ledger.json` is migrated into the log automatically, once.
+
+Because reads fold the log, run `router compact` now and then — it folds events
+older than the retention window into `data/ledger.snapshot.json` and drops them
+from the log, which keeps reads small without changing any totals.
 
 ## Catalog maintenance
 
