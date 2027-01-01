@@ -106,10 +106,9 @@ def dashboard(facts: dict) -> list[str]:
 
     out.append(p.paint("-" * R._width(), "border"))
     out.append("  " + R.footer([
-        ("enter", "shell"),
-        ("p", "pick a model"),
-        ("s", "setup providers"),
-        ("q", "quit"),
+        ("routerctl tui", "fullscreen dashboard"),
+        ("routerctl pick", "pick a model"),
+        ("routerctl setup", "setup providers"),
     ]))
     return out
 
