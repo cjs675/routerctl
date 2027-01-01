@@ -9,7 +9,8 @@ The one command you need.
 ```bash
 ./routerctl install             # one-time: put `routerctl` and `router` on PATH
                                 # (both then work from any directory)
-routerctl                       # build + refresh + start proxy + board + shell
+routerctl                       # build + refresh + start proxy + dashboard + shell
+routerctl tui                   # fullscreen interactive dashboard (alias: ui, board)
 routerctl setup                 # which providers do you actually have?
 routerctl pick                  # the model picker (provider -> model -> api key)
 routerctl clients               # point opencode / codex / etc at the proxy
@@ -35,10 +36,59 @@ Global flags, before the command:
 | `--color auto\|always\|never` | `auto` (default) colours only a TTY and honours `NO_COLOR`; `always` forces it, `never` forbids it |
 | `--theme <name>` | use a theme for this run only, without saving it |
 
+### The fullscreen dashboard
+
+`routerctl tui` (aliases: `ui`, `board`) opens the fullscreen terminal UI; bare
+`routerctl` on a TTY opens it after the proxy starts. It is built from a
+double-buffered truecolor cell grid, so it starts instantly, works over SSH, and
+needs no external runtime.
+
+```
++--------------------------------------------------------------------------+
+| routerctl   ~~~ live 3D Braille ribbon ~~~                proxy up       |
+|  1 Providers 6   2 Models 66   3 Budgets 8   4 Queue 10    theme Mint   |
++-----------------------------------------+--------------------------------+
+| > alibaba                    5 models   | Provider  alibaba              |
+|   funding   $90 credit - 2027-04-01     | credentials  needs key         |
+|   flex      no                          | models       5 in catalog      |
++-----------------------------------------+--------------------------------+
+| jk move   Space toggle   / find   ^P commands   t theme   q quit        |
++--------------------------------------------------------------------------+
+```
+
+Four tabs share the header, a split list/inspector body, and a shortcut footer:
+
+| tab | shows | actions |
+|---|---|---|
+| `1 Providers` | providers, credentials, funding, models, pin/flex badges | `Space` or `Enter` toggles the provider in `data/profile.json` |
+| `2 Models` | models from selected providers, capability, price, bucket | `Enter` pins a model, `u` unpins (auto-route) |
+| `3 Budgets` | spend, remaining credit, shadow price, usage meters, cache | live from `router ledger --json` |
+| `4 Queue` | deferrable jobs, state, tier, projected saving | `r` refreshes |
+
+The header draws a 4-row half-block gradient wordmark and a live 3D twisted
+ribbon rasterized onto Braille cells. Press `v` (or set `ROUTERCTL_NO_MOTION=1`)
+to stop the motion; the status cluster still shows the proxy, daemon, and active
+count. All screens share these keys:
+
+| key | effect |
+|---|---|
+| `Up`/`Down` or `j`/`k` | move the selection |
+| `Home`/`g`, `End`/`G`, `PgUp`/`PgDn` | jump / page |
+| `1`-`4`, `Tab` / `Shift-Tab` | switch tabs (dashboard) |
+| `/` | filter the current list; `Esc` clears, `Enter` applies |
+| `Enter` | open, pin, or toggle the highlighted item |
+| `Space` | toggle a provider |
+| `t` | cycle themes live and persist the choice |
+| `v` | pause / resume ribbon motion |
+| `Ctrl+P` or `:` | command palette (`shell`, `setup`, `pick`, `unpin`, `rebalance`, `refresh`, `quit`) |
+| `r` | reload catalog, ledger and queue |
+| `s` | open the chat shell (return to the dashboard when the shell exits) |
+| `q` / `Esc` / `Ctrl-C` | leave the screen and restore the terminal |
+
 ### The board and the shell
 
-Bare `routerctl` starts everything and shows a **board** rather than dropping you
-into a prompt cold:
+When stdout is not a TTY (or you pass `--no-repl`), `routerctl` shows the
+pipe-safe **board** instead:
 
 ```
   [routerctl] spend-aware, expiry-first model router  0.1
@@ -77,24 +127,27 @@ basic-16 fallback, so a theme still reads on a limited terminal.
 ### Which providers do you have?
 
 The router is **tailored to your subscriptions**, not a pile of models. `routerctl
-setup` asks which providers you actually have (first run does this automatically):
+setup` opens the same fullscreen TUI as the dashboard, with a checkbox list on the
+left and a live provider inspector on the right (funding, expiry, credentials,
+flex/batch support, model count). First run does this automatically:
 
 ```
-routerctl - which providers do you have?
- [x] bedrock     $200 credit - 2027-07-01        34 models   aws ok
- [x] openrouter  $4 cash / free tier             24 models   needs OPENROUTER_API_KEY
- [x] alibaba     $90 credit - 2027-04-01          5 models   needs DASHSCOPE_API_KEY
- [ ] gemini      $80 credit                       3 models   needs GOOGLE_APPLICATION_CREDENTIALS
- [ ] azure       $100 credit                      0 models   needs AZURE_API_KEY  (manual)
- [ ] copilot     subscription                     0 models   manual entry  (manual)
-
-[space] toggle   [a] all   [enter] save   [q] cancel
++-----------------------------------------+--------------------------------+
+| > [x] bedrock          [flex]  34 models | Provider  bedrock              |
+|   [ ] openrouter               24 models | funding     $100 credit ...    |
+|   [ ] alibaba                   5 models | credentials run: aws login     |
+|   [ ] gemini         [flex]     3 models | flex / batch yes (~50% off)    |
++-----------------------------------------+--------------------------------+
+| Space toggle   a all   jk move   t theme   v motion   Enter save   q cancel |
++-----------------------------------------+--------------------------------+
 ```
 
-The selection is saved to `data/profile.json` and applied **everywhere** -- the
-picker, `router pick`, and the LiteLLM hook -- so you can't be routed to a provider
-you don't have. Unselected providers stay visible but greyed out, and `space` in
-the picker toggles them on the spot.
+`Space` toggles a provider, `a` selects or clears all, `j`/`k` move, `t` cycles
+themes, `v` pauses motion, `Enter` saves, and `q` cancels. Unchecked rows are
+dimmed. The selection is saved to `data/profile.json` and applied **everywhere**
+-- the picker, `router pick`, and the LiteLLM hook -- so you can't be routed to a
+provider you don't have. Unselected providers stay visible but greyed out, and
+`Space` in the picker toggles them on the spot.
 
 Providers marked **(manual)** have no model catalog to choose from -- Azure
 addresses models by the deployment name *you* chose, and Copilot has no official
@@ -113,19 +166,24 @@ added azure/my-deployment
 
 ### Picking a model
 
-`routerctl pick` opens an arrow-key picker:
+`routerctl pick` opens the fullscreen TUI picker with the same header, ribbon,
+themes and inspector: **Auto** at the top, then each provider, then **+ add /
+remove providers...** which opens `routerctl setup`.
 
 ```
-Auto - let the router choose
-  bedrock       34 models   run: aws login
-  openrouter    24 models   needs OPENROUTER_API_KEY
-  alibaba        5 models   needs DASHSCOPE_API_KEY
-  gemini         3 models   needs GOOGLE_APPLICATION_CREDENTIALS
+Auto - let the router choose                         Automatic routing
+bedrock       34 models   run: aws login             mode       automatic
+openrouter    24 models   needs OPENROUTER_API_KEY   policy     expiry-first shadow pricing
+alibaba        5 models   needs DASHSCOPE_API_KEY    tiers      per-provider flex / batch
+gemini         3 models   needs GOOGLE_APPLICATION_CREDENTIALS
 ```
 
-Arrow keys to move, type to filter, Enter to open a provider, then pick a model
-(sorted by capability). If the provider's key is not set you are prompted for it
-(hidden) and it is written to `.env`. Exit and code.
+`j`/`k` or arrows move, `/` (or typing) filters, `Space` toggles provider
+selection in place, `t` cycles themes, `v` pauses motion, `Enter` opens the
+provider, then pick a model sorted by capability. The model screen shows price,
+capability, bucket, prompt-cache rate and flex eligibility in the live inspector.
+If the provider's key is not set you are prompted for it (hidden) and it is
+written to `.env`. Exit and code.
 
 Picking a model **pins** it: the router will use it, and still falls back to
 automatic routing if that model's budget runs out. Clear it with
@@ -166,6 +224,7 @@ vars are the safe path.
 | input | effect |
 |---|---|
 | `<text>` | chat -- routed automatically per task |
+| `/tui` | open the fullscreen dashboard (returns to the shell on `s` or `q`) |
 | `/model` | open the model picker (provider -> model -> api key) |
 | `/providers` | choose which providers you have |
 | `/unpin` | clear the pinned model, back to automatic routing |
