@@ -591,6 +591,48 @@ def _draw_palette_overlay(cv: Canvas, c: dict[str, RGB], query: str, commands: l
     cv.text(px + 2, py + ph - 2, "Enter run   Esc cancel   type to filter", fg=c["muted"], dim=True, max_w=pw - 4)
 
 
+def _draw_clients_overlay(
+    cv: Canvas,
+    c: dict[str, RGB],
+    clients: tuple[str, str, str],
+) -> None:
+    url, key, model = clients
+    pw = min(78, cv.w - 4)
+    ph = min(12, cv.h - 2)
+    if pw < 26 or ph < 6:
+        return
+    px = (cv.w - pw) // 2
+    py = max(1, (cv.h - ph) // 3)
+    cv.fill(px, py, pw, ph, bg=c["bg"])
+    cv.box(px, py, pw, ph, title="Use this model", border_fg=c["border"], title_fg=c["fg"])
+    x = px + 3
+    y = py + 2
+    inner = pw - 6
+    if model and model != "auto":
+        model_text = f'"auto"  (pinned: {model})'
+    else:
+        model_text = '"auto"  (automatic routing)'
+    cv.text(x, y, "Your own client - no harness change:", fg=c["accent"], bold=True, max_w=inner)
+    y += 1
+    for label, value in (("base URL", url), ("API key", key), ("model", model_text)):
+        if y > py + ph - 3:
+            break
+        cv.text(x, y, f"{label:<10}", fg=c["muted"], max_w=10)
+        cv.text(x + 11, y, value, fg=c["fg"], max_w=max(4, inner - 11))
+        y += 1
+    y += 1
+    for cmd, desc in (("routerctl clients", "per-tool setup"),
+                      ("routerctl clients --env", "write .env")):
+        if y > py + ph - 3:
+            break
+        cv.text(x, y, cmd, fg=c["fg"], bold=True, max_w=min(len(cmd), inner))
+        cv.text(x + 24, y, desc, fg=c["muted"], max_w=max(4, inner - 24))
+        y += 1
+    if y <= py + ph - 3:
+        cv.text(x, y, "start ./routerctl  |  built-in shell optional: s", fg=c["muted"], max_w=inner)
+    cv.text(px + 2, py + ph - 2, "Enter / Esc close   c toggle   q quit", fg=c["muted"], dim=True, max_w=pw - 4)
+
+
 # --------------------------------------------------------------------------- terminal loop
 
 
@@ -849,6 +891,7 @@ def render_dashboard_screen(
     status_role: str,
     hints: list[tuple[str, str]],
     palette: tuple[str, list[tuple[str, str]], int] | None = None,
+    clients: tuple[str, str, str] | None = None,
 ) -> tuple[Canvas, int]:
     c = _colors(theme)
     cv = Canvas(w, h, base_bg=c["bg"] if theme.name != "Terminal" else None)
@@ -879,6 +922,8 @@ def render_dashboard_screen(
     if palette is not None:
         pq, cmds, psel = palette
         _draw_palette_overlay(cv, c, pq, cmds, psel)
+    if clients is not None:
+        _draw_clients_overlay(cv, c, clients)
     return cv, top
 
 
@@ -1100,6 +1145,8 @@ def run_dashboard(
     load_tabs: Callable[[], tuple[list[TabSpec], str, str]],
     actions: dict[str, Callable[[int, ListItem | None], str | None]],
     palette_commands: list[tuple[str, str, Callable[[], str | None]]],
+    clients_info: Callable[[], tuple[str, str, str]] | None = None,
+    initial_clients: bool = False,
 ) -> str | None:
     """Fullscreen tabbed live dashboard with 3D Braille ribbon & command palette.
 
@@ -1112,6 +1159,7 @@ def run_dashboard(
     phase = 0.0
     paused = _initial_paused()
     palette_open, p_query, p_sel = False, "", 0
+    clients_open = bool(initial_clients and clients_info is not None)
     depth = _color_depth()
     last = time.monotonic()
 
@@ -1149,6 +1197,7 @@ def run_dashboard(
                 tab_hint,
                 ("/", "find"),
                 ("^P", "commands"),
+                ("c", "clients"),
                 ("t", "theme"),
                 ("s", "shell"),
                 ("q", "quit"),
@@ -1164,18 +1213,26 @@ def run_dashboard(
                 ]
                 p_sel = max(0, min(p_sel, max(0, len(filtered_cmds) - 1)))
                 pal_tuple = (p_query, [(n, d) for n, d, _ in filtered_cmds], p_sel)
+            clients_tuple = clients_info() if (clients_open and clients_info is not None) else None
 
             cv, top = render_dashboard_screen(
                 w, h, theme, phase, paused,
                 tabs=tabs, active_tab=active_tab, idx=idx, top=top,
                 query=query, status_top=status_top, status_role=status_role,
-                hints=hints, palette=pal_tuple,
+                hints=hints, palette=pal_tuple, clients=clients_tuple,
             )
             sys.stdout.write(cv.to_ansi(depth=depth))
             sys.stdout.flush()
 
             key = keys.read(0.07 if not paused else 0.4)
             if key is None:
+                continue
+
+            if clients_open:
+                if key in ("q", "ctrl-c", "eof"):
+                    return None
+                if key in ("enter", "esc", "c"):
+                    clients_open = False
                 continue
 
             if palette_open:
@@ -1195,6 +1252,8 @@ def run_dashboard(
                     res = fn()
                     if res == "refresh":
                         tabs, status_top, status_role = load_tabs()
+                    elif res == "clients" and clients_info is not None:
+                        clients_open = True
                     elif res:
                         return res
                 elif len(key) == 1 and key.isprintable():
@@ -1254,6 +1313,8 @@ def run_dashboard(
                 paused = not paused
             elif key == "t":
                 _cycle_theme()
+            elif key == "c" and clients_info is not None:
+                clients_open = True
             elif key == "r":
                 tabs, status_top, status_role = load_tabs()
             elif key == "s":
@@ -1262,5 +1323,9 @@ def run_dashboard(
                 res = actions[key](active_tab, cur_item)
                 if res == "refresh":
                     tabs, status_top, status_role = load_tabs()
+                elif res == "pinned":
+                    tabs, status_top, status_role = load_tabs()
+                    if clients_info is not None:
+                        clients_open = True
                 elif res:
                     return res
