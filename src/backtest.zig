@@ -20,11 +20,47 @@ pub const Policy = enum {
     session,
     greedy,
     head,
+    cascade,
 
     pub fn toString(self: Policy) []const u8 {
         return @tagName(self);
     }
 };
+
+/// Assumed chance that a model succeeds at a class, from how far its capability
+/// clears the bar. The cascade comparison rests entirely on this, so it is a
+/// single tunable function rather than something scattered through the code.
+pub fn successProb(cap: u8, bar: u8) f64 {
+    const margin = @as(f64, @floatFromInt(cap)) - @as(f64, @floatFromInt(bar));
+    return std.math.clamp(0.5 + margin / 40.0, 0.05, 0.99);
+}
+
+/// Expected cost of "try the cheapest capable model, escalate on failure".
+/// Failed attempts are paid for, which is the whole reason to measure it.
+fn cascadeCost(
+    allocator: std.mem.Allocator,
+    models: []const cat.Model,
+    reg: *const cat.Registry,
+    class: core.TaskClass,
+    est: policy.Est,
+    warm_ref: []const u8,
+    now: i64,
+) !f64 {
+    const bar = policy.barFor(class, reg);
+    const c = policy.Constraints{ .class = class, .est = est, .bar = bar, .require_fit = true };
+    const ranked = try policy.ranked(allocator, models, reg, &cat.Ledger{}, now, null, c);
+
+    var expected: f64 = 0;
+    var reach: f64 = 1.0; // probability we get this far
+    for (ranked) |ch| {
+        if (reach < 0.01) break;
+        const warm = warm_ref.len > 0 and std.mem.eql(u8, ch.model.ref, warm_ref);
+        expected += reach * policy.turnCost(ch.model.*, est, 1.0, warm);
+        reach *= 1.0 - successProb(ch.model.cap, bar);
+    }
+    // the strongest candidate always succeeds, so this is where escalation ends
+    return expected;
+}
 
 pub const Result = struct {
     policy: Policy,
@@ -77,6 +113,7 @@ pub fn simulate(
         };
 
         const chosen: ?policy.Choice = switch (p) {
+            .cascade => null, // a strategy, not a single pick; handled below
             .session => blk: {
                 const plan = try policy.planTurn(allocator, models, reg, &led, e.ts, null, current, c);
                 break :blk if (plan) |x| x.choice else null;
@@ -86,6 +123,24 @@ pub fn simulate(
                 break :blk if (ch) |x| x else null;
             },
         };
+
+        if (p == .cascade) {
+            const cost = try cascadeCost(allocator, models, reg, class, est, current, e.ts);
+            if (cost == 0) continue;
+            res.cost_usd += cost;
+            res.input_tokens += e.in_tok;
+            const first = try policy.pick(allocator, models, reg, &led, e.ts, null, c);
+            if (first) |f| {
+                const same_c = current.len > 0 and std.mem.eql(u8, f.model.ref, current);
+                if (same_c) res.cached_tokens += e.in_tok;
+                if (current.len > 0 and !same_c) res.switches += 1;
+                current = f.model.ref;
+            }
+            prev_ts = e.ts;
+            res.turns += 1;
+            continue;
+        }
+
         if (chosen == null) continue;
         const ch = chosen.?;
 
@@ -102,6 +157,39 @@ pub fn simulate(
     }
 
     return res;
+}
+
+test "a cascade sits between cheap-only and always-frontier" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const models = [_]cat.Model{
+        .{ .ref = "p/cheap", .provider = "p", .id = "cheap", .in = 0.1, .out = 0.4, .cap = 81, .classes = &.{ "code", "hard" }, .bucket = "cash" },
+        .{ .ref = "p/mid", .provider = "p", .id = "mid", .in = 1.0, .out = 2.0, .cap = 88, .classes = &.{ "code", "hard" }, .bucket = "cash" },
+        .{ .ref = "p/dear", .provider = "p", .id = "dear", .in = 5.0, .out = 20.0, .cap = 95, .classes = &.{ "code", "hard" }, .bucket = "cash" },
+    };
+    const buckets = [_]cat.Bucket{.{ .id = "cash", .provider = "p", .kind = .cash, .granted_usd = 10_000 }};
+    const reg = cat.Registry{ .buckets = &buckets, .head_bar = 90 };
+
+    var events: [4]cat.Event = undefined;
+    for (&events, 0..) |*e, i| {
+        e.* = .{ .ts = @intCast(i * 10), .bucket = "cash", .model = "p/cheap", .class = "code", .in_tok = 20_000, .out_tok = 500 };
+    }
+
+    const g = try simulate(a, &models, &reg, &events, .greedy, 300); // cheap only
+    const cas = try simulate(a, &models, &reg, &events, .cascade, 300);
+    const h = try simulate(a, &models, &reg, &events, .head, 300); // frontier only
+
+    // Escalation costs more than never failing, and less than always going big.
+    try std.testing.expect(cas.cost_usd > g.cost_usd);
+    try std.testing.expect(cas.cost_usd < h.cost_usd);
+}
+
+test "success probability rises with the capability margin" {
+    try std.testing.expect(successProb(95, 80) > successProb(82, 80));
+    try std.testing.expect(successProb(80, 80) > 0.4);
+    try std.testing.expect(successProb(200, 80) <= 0.99);
 }
 
 test "greedy never costs more than head on the same demand" {
