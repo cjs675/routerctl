@@ -70,7 +70,10 @@ on every call, clients can just send `model: "auto"`. `routerctl clients` prints
 the exact steps per tool and can write the universal env vars for you.
 
 The whole thing is managed for you by [`routerctl`](cli.md#routerctl) -- no second
-terminal.
+terminal. That includes `router serve`, a small daemon on `.run/router.sock` that
+answers routing decisions over a Unix socket (0.15 ms, versus ~2.6 ms to spawn a
+process per request). The hook prefers the socket and falls back to spawning if
+the daemon is not running, so it works either way.
 
 ## Providers
 
