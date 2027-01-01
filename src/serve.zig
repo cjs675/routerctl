@@ -24,6 +24,7 @@ const Request = struct {
     remaining: ?u64 = null,
     limit: ?u64 = null,
     reset_at: i64 = 0,
+    cached_tok: u64 = 0,
 };
 
 fn respond(io: std.Io, stream: std.Io.net.Stream, body: []const u8) !void {
@@ -114,7 +115,8 @@ fn handle(arena: std.mem.Allocator, io: std.Io, stream: std.Io.net.Stream, mf: c
         }
         try cat.appendRecord(arena, io, cat.Paths.log, .{
             .t = "e", .ts = now, .bucket = req.bucket, .model = req.model,
-            .class = req.class, .in_tok = req.in_tok, .out_tok = req.out_tok, .cost = cost,
+            .class = req.class, .in_tok = req.in_tok, .out_tok = req.out_tok,
+            .cost = cost, .cached_tok = req.cached_tok,
         });
         try respond(io, stream, "{\"ok\":true}");
         return;
