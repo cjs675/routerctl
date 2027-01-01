@@ -278,7 +278,7 @@ def repl(keep_alive: bool) -> None:
     pinned = read_pin()
     say("")
     say(f"{C['cy']}{C['b']}  routerctl{C['r']}  {C['dim']}head:{C['r']} {state.get('ref', '?')}  "
-        f"{C['dim']}bucket:{C['r']} {state.get('bucket', '?')}  {C['dim']}λ:{C['r']} {state.get('lambda', '?')}")
+        f"{C['dim']}bucket:{C['r']} {state.get('bucket', '?')}  {C['dim']}lambda:{C['r']} {state.get('lambda', '?')}")
     if pinned:
         say(f"{C['dim']}  pinned:{C['r']} {pinned}  {C['dim']}(/unpin to return to auto){C['r']}")
     say(f"{C['dim']}  type /help for commands, /quit to exit{C['r']}\n")
@@ -410,7 +410,7 @@ def funding_note(reg: dict, provider: str) -> str:
         elif k == "prepaid_credit":
             s = f"${g:.0f} credit" if g else "credit"
             if b.get("expires_at"):
-                s += f" · {b['expires_at']}"
+                s += f" - {b['expires_at']}"
             bits.append(s)
         elif k == "free_quota":
             bits.append("free tier")
@@ -570,7 +570,7 @@ def cmd_setup(argv: list[str]) -> int:
         return 2
 
     sel = _ui_multiselect(
-        "routerctl · which providers do you have?",
+        "routerctl - which providers do you have?",
         rows,
         "[space] toggle   [a] all   [enter] save   [q] cancel",
         list(current),
@@ -819,7 +819,7 @@ def cmd_pick(args: list[str]) -> int:
         def build_rows() -> list[tuple[str, str]]:
             prof = read_profile()
             dim.clear()
-            out = [("✨ Auto - let the router choose", "__auto__")]
+            out = [("Auto - let the router choose", "__auto__")]
             for p in order:
                 ok = selected(p, prof)
                 if not ok:
@@ -838,7 +838,7 @@ def cmd_pick(args: list[str]) -> int:
                     f"{provider_hint(cfgs[p])}{suffix}",
                     p,
                 ))
-            out.append(("＋ add / remove providers…", "__setup__"))
+            out.append(("+ add / remove providers...", "__setup__"))
             return out
 
         rows = build_rows()
@@ -853,8 +853,8 @@ def cmd_pick(args: list[str]) -> int:
             rows[:] = build_rows()
 
         picked = _ui_select(
-            "routerctl · pick a provider", rows,
-            "[↑/↓] move  [space] enable/disable  [enter] open  [type] filter  [q] cancel",
+            "routerctl - pick a provider", rows,
+            "[up/down] move  [space] enable/disable  [enter] open  [type] filter  [q] cancel",
             dim=dim, on_space=toggle_space,
         )
         if picked is None:
@@ -878,8 +878,8 @@ def cmd_pick(args: list[str]) -> int:
                 (f"{m['ref']:<46} cap {m['cap']:<3} ${m['in']:>5.2f}/${m['out']:>5.2f}", m["ref"])
                 for m in models_of(models, picked)
             ]
-            ref = _ui_select(f"routerctl · {picked} · pick a model", mrows,
-                             "[↑/↓] move   [enter] select   [type] filter   [q] back")
+            ref = _ui_select(f"routerctl - {picked} - pick a model", mrows,
+                             "[up/down] move   [enter] select   [type] filter   [q] back")
             if ref is None:
                 return 1
 
