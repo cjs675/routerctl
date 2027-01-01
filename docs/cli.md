@@ -104,6 +104,7 @@ count. All screens share these keys:
 | `v` | pause / resume ribbon motion |
 | `Ctrl+P` or `:` | command palette (`shell`, `setup`, `pick`, `unpin`, `rebalance`, `refresh`, `quit`) |
 | `r` | reload catalog, ledger and queue |
+| `c` | open the client connection panel (base URL, key, model, setup commands) |
 | `s` | open the chat shell (return to the dashboard when the shell exits) |
 | `q` / `Esc` / `Ctrl-C` | leave the screen and restore the terminal |
 
@@ -207,11 +208,26 @@ selection in place, `t` cycles themes, `v` pauses motion, `Enter` opens the
 provider, then pick a model sorted by capability. The model screen shows price,
 capability, bucket, prompt-cache rate and flex eligibility in the live inspector.
 If the provider's key is not set you are prompted for it (hidden) and it is
-written to `.env`. Exit and code.
-
-Picking a model **pins** it: the router will use it, and still falls back to
-automatic routing if that model's budget runs out. Clear it with
+written to `.env`. Picking a model **pins** it: the router will use it, and still
+falls back to automatic routing if that model's budget runs out. Clear it with
 `routerctl unpin`, or choose **Auto** in the picker.
+
+After a pick, `routerctl` prints how to use it from your **existing** harness
+rather than pushing you into the bundled shell:
+
+```
+  Use it from your own client - no harness to reimplement.
+    base URL  http://127.0.0.1:4000/v1
+    API key   sk-local-dev
+    model     "auto"  (pinned route: bedrock/qwen.qwen3-32b)
+    routerctl clients        per-tool setup (opencode, codex, ...)
+    routerctl clients --env  write OPENAI_BASE_URL and OPENAI_API_KEY to .env
+  start the proxy with ./routerctl; the built-in shell is optional (press s, or run routerctl chat).
+```
+
+Inside the dashboard, pinning a model on the Models tab opens the same information
+in a **Use this model** panel; `c` opens it any time from any tab. The built-in
+shell stays optional (`s` or `routerctl chat`).
 
 Non-interactive / scriptable:
 
@@ -229,6 +245,7 @@ instructions are verified against that tool's own docs:
 
 ```
 point your clients at the router  http://127.0.0.1:4000/v1  (master key: sk-local-dev)
+  pinned route: bedrock/qwen.qwen3-32b (client model stays "auto")
 
   opencode   [found]   verified
       in opencode:  /connect  ->  choose the LiteLLM gateway  ->  http://127.0.0.1:4000
@@ -239,8 +256,10 @@ point your clients at the router  http://127.0.0.1:4000/v1  (master key: sk-loca
 ```
 
 `routerctl clients --env` writes `OPENAI_BASE_URL` and `OPENAI_API_KEY` into `.env`,
-which most OpenAI-compatible clients honour. Anything marked **unverified** means
-the tool's config format could not be confirmed from its documentation, so the env
+which most OpenAI-compatible clients honour. The client always sends
+`model: "auto"`; the router applies the pinned model or automatic policy per
+request, so no harness change is needed. Anything marked **unverified** means the
+tool's config format could not be confirmed from its documentation, so the env
 vars are the safe path.
 
 ### The shell
@@ -251,6 +270,7 @@ vars are the safe path.
 | `/tui` | open the fullscreen dashboard (returns to the shell on `s` or `q`) |
 | `/model` | open the model picker (provider -> model -> api key) |
 | `/providers` | choose which providers you have |
+| `/clients` | point your own harness at the proxy |
 | `/unpin` | clear the pinned model, back to automatic routing |
 | `/session` | show the model this conversation is using |
 | `/new` | start a fresh session (drop model affinity) |
