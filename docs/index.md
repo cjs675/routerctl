@@ -188,6 +188,10 @@ SSH-safe, no WebGL or browser runtime.
 
 See the [CLI reference](cli.md#the-fullscreen-dashboard) for every keybinding.
 
+Stay current with `routerctl upgrade`: it fetches `origin`, fast-forwards
+safely, rebuilds when the engine changed, and warns if a running proxy needs a
+restart. `routerctl upgrade --check` just reports what is waiting.
+
 Point your editor at it with `routerctl clients`.
 
 `routerctl doctor` tells you exactly what's missing.
