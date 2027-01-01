@@ -1,0 +1,175 @@
+# Design
+
+This is the spec behind the engine. Everything here lives in
+`src/policy.zig` as pure functions, so it is testable without a network.
+
+## 1. Classification → capability bars
+
+A cheap, allocation-free heuristic maps the prompt to one of four classes, each
+with a **capability bar** $b_k$ (`catalog/buckets.json`):
+
+$$
+k \in \{\text{trivial},\ \text{code},\ \text{hard},\ \text{plan}\},
+\qquad
+b_{\text{trivial}}=55,\quad b_{\text{code}}=70,\quad b_{\text{hard}}=80,\quad b_{\text{plan}}=88
+$$
+
+plus a separate **head bar** $b_{\text{head}} = 90$ for leadership/orchestration
+turns. Only models with capability $\ge b_k$ are candidates. The classifier must
+never cost tokens, so it is keyword-based, not a model call.
+
+## 2. The routing optimization
+
+Let
+
+- $x_{k,m} \ge 0$ — amount of class-$k$ work routed to model $m$,
+- $p_m$ — price of $m$ per unit,
+- $b(m)$ — the funding bucket of $m$,
+- $B_j$ — the **remaining** budget of bucket $j$,
+- $D_k$ — demand of class $k$,
+- $\mathcal{C}$ — the set of cash buckets.
+
+Routing is a min-cost allocation LP:
+
+$$
+\begin{aligned}
+\min_{x \ge 0}\quad
+   & \sum_{k}\sum_{m \in \mathcal{C}} x_{k,m}\, p_m
+   & & \text{(real cash spent)} \\[2pt]
+\text{s.t.}\quad
+   & \sum_m x_{k,m} = D_k && \forall k \quad (\text{dual } v_k)\\[2pt]
+   & \sum_k \sum_{m:\,b(m)=j} x_{k,m}\, p_m \;\le\; B_j && \forall j \quad (\text{dual } \pi_j)
+\end{aligned}
+$$
+
+## 3. The dual is the whole game
+
+Attaching multipliers $\pi_j, v_k \ge 0$ and taking the dual:
+
+$$
+\max_{v,\pi \ge 0}\ \ \sum_k D_k v_k - \sum_j B_j \pi_j
+\qquad \text{s.t.} \qquad
+v_k \le p_m\big(\mathbb{1}[\text{cash}] + \pi_{b(m)}\big)\quad \forall k, m
+$$
+
+The budget dual $\pi_j$ is the **shadow price** of bucket $j$:
+
+$$
+\boxed{\;\pi_j \;=\; \frac{\partial}{\partial B_j}\Big(\min \text{cash spend}\Big)\;}
+$$
+
+*how many real dollars you save by having one more dollar in bucket $j$.* The
+primal per-class choice — take the $\arg\min_m$ of the reduced cost — is exactly the
+ranking rule, with
+
+$$
+\boxed{\;c_m = p_m\,\lambda_{b(m)},\qquad \lambda_j = \mathbb{1}[\text{cash}(j)] + \pi_j\;}
+$$
+
+Complementary slackness then **derives** expiry-first:
+
+$$
+\pi_j\Big(B_j - \textstyle\sum_{m:\,b(m)=j} x^\star_{k,m} p_m\Big) = 0
+\quad\Longrightarrow\quad
+\begin{cases}
+\text{bucket not fully used} & \Rightarrow \pi_j = 0 \Rightarrow \text{burn it first}\\[2pt]
+\pi_j > 0 & \Rightarrow \text{bucket is exhausted (binding)}
+\end{cases}
+$$
+
+Because a marginal credit dollar is worth at most a cash dollar, $\pi_j \in [0,1]$,
+and therefore:
+
+| | cash | credit | free / subscription |
+|---|---|---|---|
+| $\lambda$ | $1 + \pi_j \in [1,2]$ | $\pi_j \in [0,1]$ | $\pi_j \in [0,1]$ |
+
+## 4. Getting $\pi$: heuristic vs dual ascent
+
+### Fallback — analytic guess
+
+With no history we cannot price scarcity, so we fall back to an analytic estimate
+with $\dot s_j$ the 7-day burn rate per day and $d_j$ the days until expiry:
+
+$$
+\lambda_j^{\text{heur}} \;=\; \mathrm{clamp}\!\left(\frac{\dot s_j\, d_j}{B_j},\, 0,\, 1\right)
+\qquad\text{and}\qquad
+\lambda_{\text{cash}} = 1,\quad
+\lambda_{\text{free}} = 0.02,\quad
+\lambda_{\text{sub}} = 0.10
+$$
+
+i.e. *"if the projected spend before expiry is small relative to the budget, we
+would waste it, so price it at zero."*
+
+### `router rebalance` — the real thing
+
+Solve the dual by **subgradient ascent** over the demand forecast from the ledger.
+Let $u_j^{(t)}$ be the spend the primal step routes into bucket $j$ at iteration
+$t$:
+
+$$
+u_j^{(t)} = \sum_k D_k\, p_{m_k^\star}\, \mathbb{1}[b(m_k^\star)=j],
+\qquad
+m_k^\star = \arg\min_m \; p_m\big(\mathbb{1}[\text{cash}] + \pi^{(t)}_{b(m)}\big)
+$$
+
+$$
+\pi_j^{(t+1)} = \mathrm{clamp}\!\left(\pi_j^{(t)} + \alpha\,\frac{u_j^{(t)} - B_j}{B_j},\; 0,\; 1\right),
+\qquad \alpha = 0.25
+$$
+
+Over-budget buckets get a higher price until either they stop binding or
+$\pi_j \to 1$ (where the credit is exactly as costly as cash). Free-quota buckets
+are request-limited rather than dollar-limited, so they are priced by utilisation:
+
+$$
+\pi_{\text{free}} = \min\!\Big(1,\ \frac{\text{requests today}}{\text{daily limit}}\Big)
+$$
+
+Convergence is on $\max_j |\pi_j^{(t+1)} - \pi_j^{(t)}| < 10^{-4}$, capped at 500
+iterations. Results are cached in `data/lambdas.json` (TTL 24 h); `pick` prefers a
+fresh dual value and falls back to the heuristic when there is none.
+
+!!! note "Worked example"
+    Drain the Alibaba trial credit and re-run `router rebalance`:
+
+    ```
+    bucket               lambda     usage_usd   remaining  binding
+    alibaba_credit        1.000        0.0000        0.00  BINDING
+    bedrock_credit        0.000        0.1650      100.00
+    ```
+
+    The binding credit is priced at the cash rate ($\pi=1$, i.e. *no longer
+    free*), so the router moves off it to the slack Bedrock credit.
+
+## 5. Functions
+
+| function | file | what |
+|---|---|---|
+| `classify(text) -> TaskClass` | `src/core.zig` | keyword classifier, no tokens |
+| `barFor(class, reg) -> u8` | `src/policy.zig` | capability bar for a class |
+| `cashCost(m, est) -> f64` | `src/policy.zig` | $\frac{t_{\text{in}}p_{\text{in}} + t_{\text{out}}p_{\text{out}}}{10^6}$ |
+| `lambda(b, st, now, ov) -> f64` | `src/policy.zig` | heuristic shadow price |
+| `lambdaOf(..., lset) -> f64` | `src/policy.zig` | dual value if fresh, else heuristic |
+| `viable(b, st) -> bool` | `src/policy.zig` | bucket not exhausted |
+| `effectiveCost(m, λ, est) -> Usd` | `src/policy.zig` | $c_m = p_m \lambda$, typed |
+| `ranked(...) -> []Choice` | `src/policy.zig` | viable and $\ge$ bar, sorted by $c_m$ |
+| `pick(...) -> ?Choice` | `src/policy.zig` | `ranked()[0]` |
+| `rebalance(...) -> RebReport` | `src/policy.zig` | dual ascent → $\pi$ |
+| `utilization(...)`, `warnLevel(...)` | `src/policy.zig` | quota meter + warnings |
+
+## 6. Quotas and graceful swap
+
+Provider rate-limit headers (`X-RateLimit-Remaining`, `-Reset`) are observed after
+each call and stored in the ledger. Warn at 50 / 75 / 85 %, and swap at a **turn
+boundary** — replaying the full history, since the APIs are stateless — rather
+than mid-conversation.
+
+## 7. Types and purity
+
+The policy layer is deliberately pure: total functions over immutable inputs
+(`models`, `registry`, `ledger`, `clock`), no globals, no IO, no allocation in the
+hot path. Money is wrapped in a typed `Usd` so the compiler refuses to add a price
+to a token count. Enums are exhaustive — every `switch` covers all cases, the way
+a functional language would force.
