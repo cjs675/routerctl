@@ -96,29 +96,33 @@ further ~0.1 ms, which is noise beside a multi-second model call.
 
 ## P1 -- where the money is
 
-### 4. Cache-aware routing - *partly done*
+### 4. Cache-aware routing - **done**
 
-Prompt caching is the largest untapped saving: cached input typically costs
-**10-50 %** of normal input depending on provider, and long coding sessions are
-mostly repeated prefix. Switching models **destroys** that cache and re-pays full
-input price for the whole prefix.
+Prompt caching is a large saving: cached input typically costs **10-50 %** of
+normal input, and long coding sessions are mostly repeated prefix. Switching models
+destroys that cache and re-pays full input price for the whole prompt.
 
-Note what this does *not* require: we do not cache anything ourselves. The KV sits
-at the provider; our only job is to stop throwing it away and to price throwing it
-away correctly. There is no cache server here, and none is wanted.
+Nothing is cached here. The KV sits at the provider; our job is to stop throwing it
+away and to price throwing it away correctly. There is no cache server, and none is
+wanted.
 
-Session affinity already preserves the cache. What was missing is that affinity
-**never expired** - so after a break we would hold a model with a stone-cold cache
-instead of taking the cheapest capable one. That is now fixed: affinity is dropped
-once a session has been idle longer than `cache_ttl_seconds` (default 300 s, the
-order of Anthropic's cache TTL), with swap reason `cache_cold`.
+Three parts, all now in place:
 
-Still open:
+- **Affinity** keeps the same model across a conversation, which preserves the cache.
+- **Affinity expires** (`cache_ttl_seconds`, default 300 s) - past the cache TTL
+  there is nothing to preserve, so we take the cheapest capable model instead of
+  defending a cold prefix. Swap reason `cache_cold`.
+- **A warm cache is worth something, but not anything.** With a per-model
+  `cache_read` ratio, the router compares staying (prefix billed at the cached
+  rate) against moving (prefix re-paid at full price) and moves only when a cold
+  rival is cheaper anyway. Swap reason `cache_value`.
 
-- **Switch penalty** - when a swap *is* warranted, require the alternative to be
-  cheaper by more than the cost of re-prefilling it.
-- **Observe `cached_tokens`** - record what the provider actually billed as cached
-  input, so the 10-50 % assumption is measured rather than asserted.
+Cache hits are **observed** rather than assumed: the hooks record how many input
+tokens the provider billed as a cache read, and `router ledger` reports it:
+
+```
+cache: 9000 of 20000 input tokens served from cache (45.0%)
+```
 
 ### 5. Batch / flex scheduling
 
