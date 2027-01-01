@@ -108,6 +108,51 @@ pub const BucketRule = struct {
     bucket: []const u8,
 };
 
+/// Which service tier a request may use. `flex` and `batch` are the deferrable,
+/// non-interactive tiers: cheaper, but asynchronous, so only for work that can
+/// be time-shifted (overnight jobs, bulk summaries, test triage).
+pub const Tier = enum {
+    standard,
+    flex,
+    batch,
+
+    pub fn toString(self: Tier) []const u8 {
+        return @tagName(self);
+    }
+
+    pub fn fromString(s: []const u8) ?Tier {
+        if (std.mem.eql(u8, s, "standard")) return .standard;
+        if (std.mem.eql(u8, s, "flex")) return .flex;
+        if (std.mem.eql(u8, s, "batch")) return .batch;
+        return null;
+    }
+};
+
+/// Tier multipliers from `tiers` in catalog/buckets.json: what a tier costs
+/// relative to standard list price.
+pub const TierRates = struct {
+    standard: f64 = 1.0,
+    flex: f64 = 0.5,
+    batch: f64 = 0.5,
+
+    pub fn of(self: TierRates, t: Tier) f64 {
+        return switch (t) {
+            .standard => self.standard,
+            .flex => self.flex,
+            .batch => self.batch,
+        };
+    }
+};
+
+/// One entry of `providers` in catalog/buckets.json. Only what the engine needs
+/// is modelled; the rest is ignored.
+pub const Provider = struct {
+    kind: []const u8 = "",
+    /// True when this provider really offers a deferrable flex/batch tier. This
+    /// is what makes the tier multiplier per-provider rather than global.
+    flex: bool = false,
+};
+
 pub const ClassBars = struct {
     trivial: u8 = 55,
     code: u8 = 70,
@@ -125,6 +170,10 @@ pub const LambdaOverrides = struct {
 pub const Registry = struct {
     buckets: []const Bucket = &.{},
     bucket_rules: []const BucketRule = &.{},
+    /// Providers by name, from `providers` in catalog/buckets.json.
+    providers: std.json.ArrayHashMap(Provider) = .{},
+    /// Tier multipliers, from `tiers` in catalog/buckets.json.
+    tiers: TierRates = .{},
     class_bars: ClassBars = .{},
     head_bar: u8 = 90,
     lambda_overrides: LambdaOverrides = .{},
@@ -140,6 +189,26 @@ pub const Registry = struct {
             if (std.mem.eql(u8, b.id, id)) return b;
         }
         return null;
+    }
+
+    /// True when the provider declares a deferrable flex/batch tier.
+    pub fn offersFlex(self: *const Registry, provider: []const u8) bool {
+        const p = self.providers.map.get(provider) orelse return false;
+        return p.flex;
+    }
+
+    /// Price multiplier for routing `provider`'s models at `tier`.
+    ///
+    /// Deliberately PER PROVIDER. A multiplier applied to every candidate scales
+    /// them all by the same factor, so it cannot change the ranking: a global
+    /// tier multiplier is a no-op for routing. Only a provider that really offers
+    /// the tier is discounted, which is what lets a flex-capable model overtake a
+    /// cheaper rival that has no flex tier -- and what stops us from pricing a
+    /// discount we cannot actually buy.
+    pub fn tierMultiplier(self: *const Registry, provider: []const u8, tier: Tier) f64 {
+        if (tier == .standard) return 1.0;
+        if (!self.offersFlex(provider)) return 1.0;
+        return self.tiers.of(tier);
     }
 };
 
@@ -500,6 +569,37 @@ test "ledger state defaults to zero for an unseen bucket" {
     const led = Ledger{};
     const st = led.state("nope");
     try std.testing.expectEqual(@as(f64, 0), st.spent_usd);
+}
+
+// ---------------------------------------------------------------------------
+// Service tiers
+// ---------------------------------------------------------------------------
+
+test "Tier round-trips through its string form" {
+    for ([_]Tier{ .standard, .flex, .batch }) |t| {
+        try std.testing.expectEqual(t, Tier.fromString(t.toString()).?);
+    }
+    try std.testing.expect(Tier.fromString("express") == null);
+}
+
+test "the tier multiplier is per provider, not global" {
+    var providers: std.json.ArrayHashMap(Provider) = .{};
+    try providers.map.put(std.testing.allocator, "flexible", .{ .kind = "direct", .flex = true });
+    try providers.map.put(std.testing.allocator, "rigid", .{ .kind = "direct", .flex = false });
+    defer providers.map.deinit(std.testing.allocator);
+
+    const reg = Registry{ .providers = providers, .tiers = .{ .flex = 0.5, .batch = 0.4 } };
+
+    // A provider that offers the tier is discounted.
+    try std.testing.expectEqual(@as(f64, 0.5), reg.tierMultiplier("flexible", .flex));
+    try std.testing.expectEqual(@as(f64, 0.4), reg.tierMultiplier("flexible", .batch));
+    // One that does not is priced at full list, whatever the tier says.
+    try std.testing.expectEqual(@as(f64, 1.0), reg.tierMultiplier("rigid", .flex));
+    try std.testing.expectEqual(@as(f64, 1.0), reg.tierMultiplier("rigid", .batch));
+    // An unknown provider is never discounted.
+    try std.testing.expectEqual(@as(f64, 1.0), reg.tierMultiplier("ghost", .flex));
+    // Standard is always a no-op, so nothing changes when no tier is asked for.
+    try std.testing.expectEqual(@as(f64, 1.0), reg.tierMultiplier("flexible", .standard));
 }
 
 // ---------------------------------------------------------------------------
