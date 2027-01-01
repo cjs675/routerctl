@@ -146,7 +146,14 @@ pub fn decide(
 
     // 2) session affinity, with a graceful swap
     const current = if (opts.fresh) "" else isession.ref;
-    const c = policy.Constraints{ .class = class, .est = est, .bar = policy.barFor(class, &reg), .require_fit = true };
+    const idle: ?i64 = if (isession.updated_at > 0) now - isession.updated_at else null;
+    const c = policy.Constraints{
+        .class = class,
+        .est = est,
+        .bar = policy.barFor(class, &reg),
+        .require_fit = true,
+        .idle_seconds = idle,
+    };
     const p = (try policy.planTurn(arena, mf.models, &reg, &led, now, lset, current, c)) orelse return null;
 
     const same = std.mem.eql(u8, p.choice.model.ref, isession.ref);
