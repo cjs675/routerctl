@@ -254,7 +254,10 @@ def ensure_config(force: bool = False) -> None:
 
 def router(*args: str) -> str:
     try:
-        p = subprocess.run([str(ROUTER_BIN), *args], capture_output=True, text=True, timeout=10)
+        # cwd matters: the engine resolves catalog/ and data/ relative to the
+        # working directory, so running it from anywhere else finds no catalog.
+        p = subprocess.run([str(ROUTER_BIN), *args], capture_output=True, text=True,
+                           timeout=10, cwd=str(ROOT))
         return p.stdout.strip()
     except Exception as e:
         return f"<router error: {e}>"
@@ -1110,29 +1113,31 @@ def cmd_install(argv: list[str]) -> int:
     # so on, so the engine has to be reachable under that name. Without this,
     # whatever stale `router` is already on PATH wins and the documented commands
     # silently run something else.
+    #
+    # It has to be a wrapper rather than a symlink: the engine resolves catalog/
+    # and data/ relative to the working directory, and a symlink cannot change
+    # directory. The wrapper makes `router` work from anywhere, against the repo's
+    # own state.
     if not ROUTER_BIN.exists():
         ensure_build()
     if ROUTER_BIN.exists():
         try:
-            if engine.is_symlink() and engine.resolve() == ROUTER_BIN.resolve():
+            wanted = f'#!/bin/sh\n# installed by `routerctl install`\ncd "{ROOT}" || exit 1\nexec "{ROUTER_BIN}" "$@"\n'
+            if engine.is_symlink():
+                engine.unlink()
+            if engine.exists() and engine.read_text() == wanted:
                 say(f"already installed: {C['cy']}router{C['r']} -> {engine}")
+            elif engine.exists() and not engine.read_text().startswith("#!/bin/sh"):
+                say(f"{C['ye']}{engine} exists and is not ours; leaving it alone{C['r']}")
+                say(f"  the engine is at {ROUTER_BIN}")
             else:
-                if engine.is_symlink() or not engine.exists():
-                    engine.unlink(missing_ok=True)
-                    engine.symlink_to(ROUTER_BIN.resolve())
-                    say(f"installed  {C['cy']}router{C['r']} -> {engine}")
-                else:
-                    say(f"{C['ye']}{engine} exists and is not ours; leaving it alone{C['r']}")
-                    say(f"  the engine is at {ROUTER_BIN}")
-        except OSError:
-            try:
-                engine.write_text(f'#!/bin/sh\nexec "{ROUTER_BIN}" "$@"\n')
+                engine.write_text(wanted)
                 engine.chmod(0o755)
-                say(f"installed  {C['cy']}router{C['r']} -> {engine} (wrapper)")
-            except Exception as e:
-                say(f"{C['ye']}could not install router: {e}{C['r']}")
+                say(f"installed  {C['cy']}router{C['r']} -> {engine}")
+        except Exception as e:
+            say(f"{C['ye']}could not install router: {e}{C['r']}")
     else:
-        say(f"{C['ye']}engine not built; skipping the router symlink{C['r']}")
+        say(f"{C['ye']}engine not built; skipping the router wrapper{C['r']}")
 
     return _check_path(target_dir)
 
@@ -1209,6 +1214,10 @@ def main() -> int:
 
     if argv and argv[0] in PASSTHROUGH:
         ensure_build()
+        # The engine resolves catalog/ and data/ relative to the working
+        # directory, so exec from the repo root or `routerctl queue list` run
+        # from anywhere else finds no catalog.
+        os.chdir(ROOT)
         os.execv(str(ROUTER_BIN), [str(ROUTER_BIN), *argv])
 
     if argv and argv[0] in ("-v", "--version"):
