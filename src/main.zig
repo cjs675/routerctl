@@ -5,6 +5,7 @@ const policy = @import("policy.zig");
 const decide = @import("decide.zig");
 const serve = @import("serve.zig");
 const backtest = @import("backtest.zig");
+const queue = @import("queue.zig");
 
 const VERSION = "0.6.0-engine";
 
@@ -135,6 +136,8 @@ pub fn main(init: std.process.Init) !void {
         cmdLedger(reg, led, now, lp, json);
     } else if (std.mem.eql(u8, cmd, "backtest")) {
         try cmdBacktest(arena, mfa, reg, led, items);
+    } else if (std.mem.eql(u8, cmd, "queue")) {
+        try cmdQueue(arena, mfa, reg, led, io, now, items, json);
     } else if (std.mem.eql(u8, cmd, "compact")) {
         const c = try cat.compact(arena, io, cat.Paths.log, cat.Paths.snapshot, now, cat.event_window_days);
         print("compacted: folded {d} old event(s) into {d} bucket(s), kept {d} recent line(s)\n", .{ c.folded, c.buckets, c.kept });
@@ -323,6 +326,366 @@ fn printProviderDelta(provider: []const u8, std_cost: f64, flex_cost: f64, reg: 
     });
 }
 
+// ---------------------------------------------------------------------------
+// router queue: the deferrable-work scheduler
+// ---------------------------------------------------------------------------
+
+const QUEUE_VALUE_FLAGS = [_][]const u8{
+    "--tier", "--by", "--in", "--est-in", "--est-out", "--model", "--cost", "--cached", "--note", "--class",
+};
+
+fn isValueFlag(it: []const u8) bool {
+    for (QUEUE_VALUE_FLAGS) |f| {
+        if (std.mem.eql(u8, it, f)) return true;
+    }
+    return false;
+}
+
+/// Positionals with value-flags (and their values) removed, so `queue done <id>
+/// --model M` cannot mistake `M` for the id.
+fn positionals(arena: std.mem.Allocator, items: []const []const u8) ![]const []const u8 {
+    var found = std.ArrayList([]const u8).empty;
+    var i: usize = 0;
+    while (i < items.len) : (i += 1) {
+        const it = items[i];
+        if (isValueFlag(it)) {
+            i += 1; // skip the flag's value too
+            continue;
+        }
+        if (std.mem.startsWith(u8, it, "--")) continue;
+        try found.append(arena, it);
+    }
+    return found.items;
+}
+
+/// `--tier` for a queued job. Unlike `pick`, the default is `batch`: the whole
+/// point of putting work in the queue is to defer it.
+fn queueTierOf(items: []const []const u8) cat.Tier {
+    const v = flagValue(items, "--tier") orelse return .batch;
+    return cat.Tier.fromString(v) orelse {
+        warn("[router] unknown tier '{s}' - using batch (try: standard, flex, batch)\n", .{v});
+        return .batch;
+    };
+}
+
+const QueueJobJson = struct {
+    id: []const u8,
+    state: []const u8,
+    task: []const u8,
+    class: []const u8,
+    /// The tier it would actually dispatch at right now.
+    tier: []const u8,
+    requested_tier: []const u8,
+    reason: []const u8,
+    releasable: bool = false,
+    model: []const u8 = "",
+    provider: []const u8 = "",
+    bucket: []const u8 = "",
+    capability: u8 = 0,
+    in_tok: u64 = 0,
+    out_tok: u64 = 0,
+    deadline: i64 = 0,
+    cost_usd: f64 = 0,
+    standard_cost_usd: f64 = 0,
+    saving_usd: f64 = 0,
+};
+
+fn cmdQueue(
+    arena: std.mem.Allocator,
+    mf: cat.ModelsFile,
+    reg: cat.Registry,
+    led: cat.Ledger,
+    io: std.Io,
+    now: i64,
+    items: []const []const u8,
+    json: bool,
+) !void {
+    const pos = try positionals(arena, items);
+    const sub: []const u8 = if (pos.len > 0) pos[0] else "";
+
+    if (std.mem.eql(u8, sub, "add")) {
+        if (pos.len < 2) {
+            print("usage: router queue add \"<task>\" [--tier batch|flex|standard]\n", .{});
+            print("                        [--in SECONDS | --by EPOCH] [--est-in N] [--est-out N]\n", .{});
+            print("                        [--class trivial|code|hard|plan]\n", .{});
+            return;
+        }
+        const task = pos[1];
+        const tier = queueTierOf(items);
+        var est = policy.Est.forPrompt(task);
+        if (flagValue(items, "--est-in")) |v| {
+            if (std.fmt.parseFloat(f64, v)) |n| est.in_tokens = n else |_| {}
+        }
+        if (flagValue(items, "--est-out")) |v| {
+            if (std.fmt.parseFloat(f64, v)) |n| est.out_tokens = n else |_| {}
+        }
+        var deadline: i64 = 0;
+        if (flagValue(items, "--by")) |v| {
+            deadline = std.fmt.parseInt(i64, v, 10) catch 0;
+        } else if (flagValue(items, "--in")) |v| {
+            const secs = std.fmt.parseInt(i64, v, 10) catch 0;
+            if (secs > 0) deadline = now + secs;
+        }
+
+        // A script submitting known work can state the class; otherwise classify.
+        const class = if (flagValue(items, "--class")) |v|
+            (core.TaskClass.fromString(v) orelse core.classify(task))
+        else
+            core.classify(task);
+        const job = queue.Job{
+            .created_at = now,
+            .updated_at = now,
+            .task = task,
+            .class = class.toString(),
+            .tier = tier,
+            .deadline = deadline,
+            .in_tok = @intFromFloat(est.in_tokens),
+            .out_tok = @intFromFloat(est.out_tokens),
+        };
+        // The id is assigned by the queue, under the append lock.
+        const id = try queue.addJob(arena, io, cat.Paths.queue, job);
+
+        // Say straight away what deferring this buys, using the shipping policy.
+        if (try queue.projectedSaving(arena, mf.models, &reg, &led, &job, now)) |p| {
+            print("queued {s}  [{s}]  tier {s}\n", .{ id, job.class, tier.toString() });
+            print("  would use   {s}  (cap {d})\n", .{ p.choice.model.ref, p.choice.model.cap });
+            print("  projected   ${d:.6} vs ${d:.6} interactive  (saves ${d:.6})\n", .{
+                p.cost_usd, p.standard_cost_usd, p.saving_usd,
+            });
+        } else {
+            print("queued {s}  [{s}]  tier {s}  (no model clears the bar yet)\n", .{ id, job.class, tier.toString() });
+        }
+        if (deadline > 0) print("  deadline    {d}  (in {d}s)\n", .{ deadline, deadline - now });
+        print("  dispatch    router queue next   (or: python3 tools/queue_run.py)\n", .{});
+        return;
+    }
+
+    const jobs = try queue.load(arena, io, cat.Paths.queue);
+
+    if (std.mem.eql(u8, sub, "list") or std.mem.eql(u8, sub, "")) {
+        const p = try queue.plan(arena, mf.models, &reg, &led, jobs, now);
+        if (json) {
+            var objs = std.ArrayList(QueueJobJson).empty;
+            for (p.release) |r| try objs.append(arena, releaseJson(r));
+            for (p.hold) |h| try objs.append(arena, try holdJson(arena, mf.models, &reg, &led, h, now));
+            const s = try std.json.Stringify.valueAlloc(arena, objs.items, .{});
+            out(s);
+            out("\n");
+            return;
+        }
+        try printQueue(arena, p, jobs, mf.models, &reg, &led, now);
+        return;    }
+
+    if (std.mem.eql(u8, sub, "next")) {
+        const p = try queue.plan(arena, mf.models, &reg, &led, jobs, now);
+        if (json) {
+            var objs = std.ArrayList(QueueJobJson).empty;
+            for (p.release) |r| try objs.append(arena, releaseJson(r));
+            const s = try std.json.Stringify.valueAlloc(arena, objs.items, .{});
+            out(s);
+            out("\n");
+            return;
+        }
+        if (p.release.len == 0) {
+            print("nothing to dispatch now\n", .{});
+            if (p.window_in_seconds > 0) print("  batch window opens in {d}h\n", .{@divFloor(p.window_in_seconds, 3600)});
+            return;
+        }
+        print("\nREADY TO DISPATCH ({d} job(s), projected saving ${d:.6})\n", .{ p.release.len, p.saving_usd });
+        for (p.release) |r| {
+            print("  {s}  [{s}] tier {s} ({s})\n", .{ r.job.id, r.job.class, r.tier.toString(), r.reason });
+            print("      {s}  ${d:.6}  (interactive ${d:.6}, saves ${d:.6})\n", .{
+                r.choice.model.ref, r.cost_usd, r.standard_cost_usd, r.saving_usd,
+            });
+        }
+        print("\n", .{});
+        return;
+    }
+
+    if (std.mem.eql(u8, sub, "cancel") or std.mem.eql(u8, sub, "fail") or std.mem.eql(u8, sub, "done")) {
+        const id: []const u8 = if (pos.len > 1) pos[1] else "";
+        if (id.len == 0) {
+            print("usage: router queue {s} <id>\n", .{sub});
+            return;
+        }
+        const job = queue.find(jobs, id) orelse {
+            print("no such job: {s}\n", .{id});
+            return;
+        };
+
+        if (std.mem.eql(u8, sub, "cancel")) {
+            try queue.setState(arena, io, cat.Paths.queue, id, .cancelled, now, "", 0, "");
+            print("cancelled {s}\n", .{id});
+            return;
+        }
+        if (std.mem.eql(u8, sub, "fail")) {
+            const note = flagValue(items, "--note") orelse "";
+            try queue.setState(arena, io, cat.Paths.queue, id, .failed, now, "", 0, note);
+            print("failed {s}{s}{s}\n", .{ id, if (note.len > 0) "  " else "", note });
+            return;
+        }
+
+        // done: book the spend against the ledger as well as closing the job, so
+        // the shadow prices see work that the queue ran.
+        const model = flagValue(items, "--model") orelse "";
+        const cached = if (flagValue(items, "--cached")) |v| (std.fmt.parseInt(u64, v, 10) catch 0) else 0;
+        var bucket: []const u8 = "";
+        var cost: f64 = if (flagValue(items, "--cost")) |v| (std.fmt.parseFloat(f64, v) catch 0) else 0;
+        if (model.len > 0) {
+            for (mf.models) |m| {
+                if (!std.mem.eql(u8, m.ref, model)) continue;
+                bucket = m.bucket;
+                if (cost == 0) {
+                    // Book what was actually paid: the tiered price, not list.
+                    cost = policy.tieredCashCost(m, .{
+                        .in_tokens = @floatFromInt(job.in_tok),
+                        .out_tokens = @floatFromInt(job.out_tok),
+                    }, reg.tierMultiplier(m.provider, job.tier));
+                }
+                break;
+            }
+        }
+        if (bucket.len > 0 and cost > 0) {
+            try cat.appendRecord(arena, io, cat.Paths.log, .{
+                .t = "e",
+                .ts = now,
+                .bucket = bucket,
+                .model = model,
+                .class = job.class,
+                .in_tok = job.in_tok,
+                .out_tok = job.out_tok,
+                .cost = cost,
+                .cached_tok = cached,
+            });
+        }
+        try queue.setState(arena, io, cat.Paths.queue, id, .done, now, model, cost, "");
+        print("done {s}  ${d:.6}{s}{s}\n", .{
+            id,
+            cost,
+            if (bucket.len > 0) "  booked to " else "  (not booked: no --model)",
+            bucket,
+        });
+        return;
+    }
+
+    print("unknown queue subcommand '{s}'\n", .{sub});
+    print("  router queue add \"<task>\" [--tier T] [--in SECONDS] [--est-in N] [--est-out N]\n", .{});
+    print("  router queue list [--json]\n", .{});
+    print("  router queue next [--json]\n", .{});
+    print("  router queue done <id> --model M [--cost USD] [--cached N]\n", .{});
+    print("  router queue fail <id> [--note TEXT]\n", .{});
+    print("  router queue cancel <id>\n", .{});
+}
+
+fn releaseJson(r: queue.Release) QueueJobJson {
+    return .{
+        .id = r.job.id,
+        .state = r.job.state.toString(),
+        .task = r.job.task,
+        .class = r.job.class,
+        .tier = r.tier.toString(),
+        .requested_tier = r.job.tier.toString(),
+        .reason = r.reason,
+        .releasable = true,
+        .model = r.choice.model.ref,
+        .provider = r.choice.model.provider,
+        .bucket = r.choice.bucket.id,
+        .capability = r.choice.model.cap,
+        .in_tok = r.job.in_tok,
+        .out_tok = r.job.out_tok,
+        .deadline = r.job.deadline,
+        .cost_usd = r.cost_usd,
+        .standard_cost_usd = r.standard_cost_usd,
+        .saving_usd = r.saving_usd,
+    };
+}
+
+fn holdJson(
+    arena: std.mem.Allocator,
+    models: []const cat.Model,
+    reg: *const cat.Registry,
+    led: *const cat.Ledger,
+    h: queue.Hold,
+    now: i64,
+) !QueueJobJson {
+    var obj = QueueJobJson{
+        .id = h.job.id,
+        .state = h.job.state.toString(),
+        .task = h.job.task,
+        .class = h.job.class,
+        .tier = h.job.tier.toString(),
+        .requested_tier = h.job.tier.toString(),
+        .reason = h.reason,
+        .in_tok = h.job.in_tok,
+        .out_tok = h.job.out_tok,
+        .deadline = h.job.deadline,
+    };
+    if (try queue.projectedSaving(arena, models, reg, led, h.job, now)) |p| {
+        obj.model = p.choice.model.ref;
+        obj.provider = p.choice.model.provider;
+        obj.bucket = p.choice.bucket.id;
+        obj.capability = p.choice.model.cap;
+        obj.cost_usd = p.cost_usd;
+        obj.standard_cost_usd = p.standard_cost_usd;
+        obj.saving_usd = p.saving_usd;
+    }
+    return obj;
+}
+
+fn printQueue(
+    arena: std.mem.Allocator,
+    p: queue.Plan,
+    jobs: []const queue.Job,
+    models: []const cat.Model,
+    reg: *const cat.Registry,
+    led: *const cat.Ledger,
+    now: i64,
+) !void {
+    print("\nDEFERRABLE QUEUE  ({d} job(s), {d} pending)\n", .{ jobs.len, queue.pendingCount(jobs) });
+    if (jobs.len == 0) {
+        print("  empty. add work with: router queue add \"<task>\" --tier batch\n", .{});
+        return;
+    }
+    print("  {s:<22} {s:<9} {s:<9} {s:<7} {s:<38} {s:>11} {s:>10}  {s}\n", .{
+        "id", "state", "tier", "class", "model", "cost (list)", "saving", "note",
+    });
+    for (p.release) |r| {
+        print("  {s:<22} {s:<9} {s:<9} {s:<7} {s:<38} ${d:>10.6} ${d:>9.6}  {s}\n", .{
+            r.job.id, r.job.state.toString(), r.tier.toString(), r.job.class, r.choice.model.ref, r.cost_usd, r.saving_usd, "ready",
+        });
+    }
+
+    // A held job still has a price, and it is the interesting one: what waiting
+    // is worth. Sum it too, so the queue's whole value is on one line.
+    var total_saving: f64 = 0;
+    for (p.hold) |h| {
+        const proj = try queue.projectedSaving(arena, models, reg, led, h.job, now);
+        if (proj) |pj| {
+            total_saving += pj.saving_usd;
+            print("  {s:<22} {s:<9} {s:<9} {s:<7} {s:<38} ${d:>10.6} ${d:>9.6}  {s}\n", .{
+                h.job.id, h.job.state.toString(), h.job.tier.toString(), h.job.class, pj.choice.model.ref, pj.cost_usd, pj.saving_usd, h.reason,
+            });
+        } else {
+            print("  {s:<22} {s:<9} {s:<9} {s:<7} {s:<38} {s:>11} {s:>10}  {s}\n", .{
+                h.job.id, h.job.state.toString(), h.job.tier.toString(), h.job.class, "-", "-", "-", h.reason,
+            });
+        }
+    }
+
+    print("\n  ready now: {d}  projected saving ${d:.6}\n", .{ p.release.len, p.saving_usd });
+    print("  deferring everything pending saves ${d:.6} against running it interactively\n", .{total_saving + p.saving_usd});
+    if (p.window_in_seconds > 0) {
+        print("  batch window (UTC {d}:00-{d}:00) opens in {d}h\n", .{
+            reg.queue.batch_window_start_hour,
+            reg.queue.batch_window_end_hour,
+            @divFloor(p.window_in_seconds, 3600),
+        });
+    } else {
+        print("  batch window is open now\n", .{});
+    }
+    print("\n", .{});
+}
+
 fn cmdPick(arena: std.mem.Allocator, mf: cat.ModelsFile, reg: cat.Registry, led: cat.Ledger, isession: cat.Session, io: std.Io, now: i64, lset: ?*const cat.LambdaSet, pin: cat.Pin, items: []const []const u8, json: bool) !void {
     const task = firstPositional(items);
     var opts = decide.Options{
@@ -506,6 +869,10 @@ fn printHelp() void {
         \\  compact           fold old log events into the snapshot (keeps reads small)
         \\  backtest          replay the log under each policy and compare the cost
         \\                    flags: --tier standard|flex|batch
+        \\  queue             deferrable work: hold it, then release it into a cheap tier
+        \\                    add "<task>" [--tier batch|flex|standard] [--in SECONDS|--by EPOCH]
+        \\                    list [--json] | next [--json] | done <id> --model M | fail <id>
+        \\                    cancel <id>
         \\  serve             run a daemon on --socket (.run/router.sock) for the hook
         \\  pin <ref>         force one model (overrides cost routing until unpin)
         \\  unpin             clear the pin, back to automatic routing
