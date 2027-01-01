@@ -28,6 +28,7 @@ log = logging.getLogger("router.policy")
 
 ROOT = Path(os.environ.get("ROUTER_ROOT", Path(__file__).resolve().parent.parent))
 ROUTER_BIN = os.environ.get("ROUTER_BIN", str(ROOT / "zig-out" / "bin" / "router"))
+SOCKET = os.environ.get("ROUTER_SOCKET", str(ROOT / ".run" / "router.sock"))
 DEFAULT_MODEL = os.environ.get("ROUTER_DEFAULT_MODEL", "openrouter/anthropic/claude-haiku-5.5")
 TIMEOUT = float(os.environ.get("ROUTER_TIMEOUT", "5"))
 
@@ -77,6 +78,55 @@ async def _router_async(args: list[str], timeout: float = TIMEOUT) -> str | None
         return None
 
 
+async def _socket_call(payload: dict) -> str | None:
+    """One JSON request/response over the daemon socket. None if unavailable."""
+    try:
+        reader, writer = await asyncio.open_unix_connection(SOCKET)
+        writer.write((json.dumps(payload) + "\n").encode())
+        await writer.drain()
+        line = await reader.readline()
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
+        return line.decode().strip() or None
+    except Exception:
+        return None
+
+
+async def _pick(text: str, est_in: int) -> str | None:
+    """Prefer the resident daemon; fall back to a one-shot process."""
+    out = await _socket_call({"cmd": "pick", "task": text, "est_in": est_in, "est_out": 1500})
+    if out is not None:
+        return out
+    return await _router_async(["pick", text, "--json", "--est-in", str(est_in), "--est-out", "1500"])
+
+
+async def _record(bucket: str, ref: str, in_tok: int, out_tok: int, klass: str) -> None:
+    ok = await _socket_call({"cmd": "record", "bucket": bucket, "model": ref,
+                             "class": klass, "in_tok": in_tok, "out_tok": out_tok, "cost": 0})
+    if ok is not None:
+        return
+    await _router_async(["record", "--bucket", bucket, "--model", ref, "--class", klass,
+                         "--in", str(in_tok), "--out", str(out_tok)])
+
+
+async def _observe(ref: str, rem, lim, rst) -> None:
+    ok = await _socket_call({"cmd": "observe", "model": ref, "remaining": rem,
+                             "limit": lim, "reset_at": rst or 0})
+    if ok is not None:
+        return
+    args = ["observe", "--model", ref]
+    if rem is not None:
+        args += ["--remaining", str(rem)]
+    if lim is not None:
+        args += ["--limit", str(lim)]
+    if rst is not None:
+        args += ["--reset", str(rst)]
+    await _router_async(args)
+
+
 def _last_user_text(data: dict) -> str:
     for m in reversed(data.get("messages") or []):
         if m.get("role") != "user":
@@ -120,7 +170,7 @@ class _PolicyHandler(CustomLogger):
             text = _last_user_text(data)
             est_in = max(1, _chars(data) // 4)
             meta: dict = {}
-            out = await _router_async(["pick", text, "--json", "--est-in", str(est_in), "--est-out", "1500"])
+            out = await _pick(text, est_in)
             if out:
                 try:
                     meta = json.loads(out)
@@ -162,10 +212,9 @@ class _PolicyHandler(CustomLogger):
                 return
             in_tok, out_tok = _usage(response_obj)
             if in_tok or out_tok:
-                await _router_async([
-                    "record", "--bucket", entry["bucket"], "--model", ref,
-                    "--in", str(in_tok), "--out", str(out_tok),
-                ])
+                md = (kwargs.get("litellm_params") or {}).get("metadata") or {}
+                klass = (md.get("router") or {}).get("task_class") or ""
+                await _record(entry["bucket"], ref, in_tok, out_tok, klass)
             await self._observe_headers(kwargs, ref)
         except Exception as e:
             log.warning("router: log hook error: %s", e)
@@ -182,14 +231,12 @@ class _PolicyHandler(CustomLogger):
             rem, lim, rst = low.get("x-ratelimit-remaining"), low.get("x-ratelimit-limit"), low.get("x-ratelimit-reset")
             if rem is None and lim is None:
                 return
-            args = ["observe", "--model", ref]
-            if rem is not None:
-                args += ["--remaining", str(int(float(rem)))]
-            if lim is not None:
-                args += ["--limit", str(int(float(lim)))]
-            if rst is not None:
-                args += ["--reset", str(int(float(rst)))]
-            await _router_async(args)
+            await _observe(
+                ref,
+                int(float(rem)) if rem is not None else None,
+                int(float(lim)) if lim is not None else None,
+                int(float(rst)) if rst is not None else None,
+            )
         except Exception:
             pass
 
