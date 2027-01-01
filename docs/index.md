@@ -2,7 +2,7 @@
 
 A spend-aware, **expiry-first** model router. It picks the cheapest model that
 clears the capability bar for a task, and a *head* (most capable, cheapest of the
-capable) for planning turns — across OpenRouter, Bedrock, Alibaba (Qwen),
+capable) for planning turns -- across OpenRouter, Bedrock, Alibaba (Qwen),
 Vertex/Gemini, Azure and Copilot.
 
 ```bash
@@ -10,7 +10,7 @@ routerctl          # build + start the proxy + interactive shell, all in one
 ```
 
 !!! abstract "The idea in one line"
-    Don't route to the *cheapest* model — route to the cheapest model **given which
+    Don't route to the *cheapest* model -- route to the cheapest model **given which
     dollars you would otherwise waste**.
 
 ## Why that's not the same thing
@@ -20,43 +20,43 @@ means:
 
 | provider | kind | amount | expires | $\lambda$ |
 |---|---|---:|---|---|
-| OpenRouter `:free` | rate-limited quota | — | daily reset | ~0 |
+| OpenRouter `:free` | rate-limited quota | -- | daily reset | ~0 |
 | Alibaba (Qwen) | prepaid credit | \$90 | **90 days** | 0 if we'd waste it |
-| Copilot Pro | subscription | — | monthly | ~0 |
+| Copilot Pro | subscription | -- | monthly | ~0 |
 | Bedrock native | prepaid credit | \$100 | 2027-07-01 | 0 if we'd waste it |
-| GCP → Vertex | prepaid credit | ~\$80 | ? | 0 if we'd waste it |
+| GCP -> Vertex | prepaid credit | ~\$80 | ? | 0 if we'd waste it |
 | Azure (students) | prepaid credit | \$100 | ? | 0 if we'd waste it |
 | OpenRouter cash | **real money** | ~\$4 | never | 1 |
 
 A naive `min($/token)` sorter burns your cash and lets expiring credits rot. The
-$\lambda$ column is the **shadow price** of each bucket — its marginal value to
-you — and it is computed, not guessed. See [Design](design.md) for the derivation.
+$\lambda$ column is the **shadow price** of each bucket -- its marginal value to
+you -- and it is computed, not guessed. See [Design](design.md) for the derivation.
 
 ## Architecture
 
 ```
                  your tools (opencode, IDE, curl)
-                              │  OpenAI-compatible
-                              ▼
-              ┌───────────────────────────────────┐
-              │  LiteLLM proxy   (:4000)          │   transport: auth, SSE,
-              │  pre-call hook ──────────────┐    │   retries, 66 deployments
-              │  success hook ───────────┐   │    │
-              └──────────────────────────┼───┼────┘
-                                         │   │  `router pick --json`
-                                         │   ▼
-              ┌──────────────────────────┴────────┐
-              │  router (Zig) — policy brain      │
-              │  classify → bar → effective cost  │
-              │  ledger · shadow prices (LP dual) │
-              └───────────────────────────────────┘
+                              |  OpenAI-compatible
+                              v
+              +-----------------------------------+
+              |  LiteLLM proxy   (:4000)          |   transport: auth, SSE,
+              |  pre-call hook --------------+    |   retries, 66 deployments
+              |  success hook -----------+   |    |
+              +--------------------------+---+----+
+                                         |   |  `router pick --json`
+                                         |   v
+              +--------------------------+--------+
+              |  router (Zig) -- policy brain      |
+              |  classify -> bar -> effective cost  |
+              |  ledger - shadow prices (LP dual) |
+              +-----------------------------------+
 ```
 
-- **`router` (Zig)** — the *policy brain*: pure, tested decision logic and the
+- **`router` (Zig)** -- the *policy brain*: pure, tested decision logic and the
   shadow-price solver.
-- **LiteLLM** — the *transport*: an OpenAI-compatible endpoint that streams to the
+- **LiteLLM** -- the *transport*: an OpenAI-compatible endpoint that streams to the
   providers. See [LiteLLM bridge](bridge.md).
-- **`routerctl`** — the *control plane*: one command, manages the proxy, gives you
+- **`routerctl`** -- the *control plane*: one command, manages the proxy, gives you
   a shell.
 
 ## Quickstart
@@ -79,7 +79,7 @@ No key yet? First run asks which providers you have, then opens the picker.
 You should see something like:
 
 ```
-  routerctl  head: bedrock/openai.gpt-6.1-terra  bucket: bedrock_credit  λ: 0
+  routerctl  head: bedrock/openai.gpt-6.1-terra  bucket: bedrock_credit  lambda: 0
   type /help for commands, /quit to exit
 
 router> refactor the caching layer
@@ -94,6 +94,6 @@ Point your editor at it with `routerctl clients`.
 
 ## Where to next
 
-- **[Design](design.md)** — the routing LP, its dual, and the shadow-price solver.
-- **[LiteLLM bridge](bridge.md)** — how requests actually get routed.
-- **[CLI](cli.md)** — every command.
+- **[Design](design.md)** -- the routing LP, its dual, and the shadow-price solver.
+- **[LiteLLM bridge](bridge.md)** -- how requests actually get routed.
+- **[CLI](cli.md)** -- every command.
