@@ -220,6 +220,138 @@ pub fn pick(
     return r[0];
 }
 
+// ---------------------------------------------------------------------------
+// Turn planning: session affinity + graceful swap before a quota runs out.
+// ---------------------------------------------------------------------------
+
+pub const TurnAction = enum { keep, swap };
+
+pub const SwapReason = enum {
+    none,
+    new_session,
+    draining,
+    exhausted,
+    below_bar,
+    unavailable,
+
+    pub fn toString(self: SwapReason) []const u8 {
+        return @tagName(self);
+    }
+};
+
+pub const TurnPlan = struct {
+    action: TurnAction,
+    reason: SwapReason,
+    choice: Choice,
+    utilization_pct: ?f64,
+    warn_level: u8,
+    prev_ref: []const u8,
+};
+
+/// Decide this turn's model. Keeps the current model while it is healthy, so we
+/// do not churn models mid-conversation, and swaps to the best alternative only
+/// when the current model is about to exhaust its budget.
+pub fn planTurn(
+    allocator: std.mem.Allocator,
+    models: []const cat.Model,
+    reg: *const cat.Registry,
+    ledger: *const cat.Ledger,
+    now: i64,
+    lset: ?*const cat.LambdaSet,
+    session_ref: []const u8,
+    c: Constraints,
+) !?TurnPlan {
+    const r = try ranked(allocator, models, reg, ledger, now, lset, c);
+    if (r.len == 0) return null;
+
+    const drain_pct: f64 = @floatFromInt(reg.drain_threshold);
+
+    // 1) Affinity: keep the current model while it is healthy, so we do not
+    //    churn models mid-conversation.
+    if (session_ref.len > 0) {
+        for (r) |ch| {
+            if (!std.mem.eql(u8, ch.model.ref, session_ref)) continue;
+            const pct = utilization(reg, ledger, ch.bucket, now);
+            const healthy = if (pct) |p| p < drain_pct else true;
+            if (healthy) {
+                return TurnPlan{
+                    .action = .keep,
+                    .reason = .none,
+                    .choice = ch,
+                    .utilization_pct = pct,
+                    .warn_level = if (pct) |p| warnLevel(reg, p) else 0,
+                    .prev_ref = session_ref,
+                };
+            }
+            break; // draining -> fall through and swap
+        }
+    }
+
+    // 2) Swap: the best model that is not the one we are leaving.
+    var next: ?Choice = null;
+    for (r) |ch| {
+        if (session_ref.len > 0 and std.mem.eql(u8, ch.model.ref, session_ref)) continue;
+        next = ch;
+        break;
+    }
+
+    // 3) Nothing else clears the bar: stay put rather than fail the turn.
+    if (next == null) {
+        var stay: ?Choice = null;
+        if (session_ref.len > 0) {
+            for (r) |ch| {
+                if (std.mem.eql(u8, ch.model.ref, session_ref)) {
+                    stay = ch;
+                    break;
+                }
+            }
+        }
+        const ch = stay orelse r[0];
+        const pct = utilization(reg, ledger, ch.bucket, now);
+        return TurnPlan{
+            .action = .keep,
+            .reason = .none,
+            .choice = ch,
+            .utilization_pct = pct,
+            .warn_level = if (pct) |p| warnLevel(reg, p) else 0,
+            .prev_ref = session_ref,
+        };
+    }
+
+    const choice = next.?;
+    const pct = utilization(reg, ledger, choice.bucket, now);
+    return TurnPlan{
+        .action = .swap,
+        .reason = classifySwap(models, reg, ledger, session_ref, r),
+        .choice = choice,
+        .utilization_pct = pct,
+        .warn_level = if (pct) |p| warnLevel(reg, p) else 0,
+        .prev_ref = session_ref,
+    };
+}
+
+/// Why we are leaving the session model. It is still a candidate iff it is
+/// viable and clears the bar, which means we are leaving it because it drains.
+fn classifySwap(
+    models: []const cat.Model,
+    reg: *const cat.Registry,
+    ledger: *const cat.Ledger,
+    session_ref: []const u8,
+    candidates: []Choice,
+) SwapReason {
+    if (session_ref.len == 0) return .new_session;
+    for (candidates) |ch| {
+        if (std.mem.eql(u8, ch.model.ref, session_ref)) return .draining;
+    }
+    for (models) |*m| {
+        if (!std.mem.eql(u8, m.ref, session_ref)) continue;
+        const b = reg.bucket(m.bucket) orelse return .unavailable;
+        if (!viable(b, ledger.state(m.bucket))) return .exhausted;
+        return .below_bar;
+    }
+    return .unavailable;
+}
+
 /// Percent of a bucket already consumed (0-100), or null if not measurable.
 pub fn utilization(reg: *const cat.Registry, ledger: *const cat.Ledger, b: *const cat.Bucket, now: i64) ?f64 {
     _ = reg;
@@ -537,4 +669,153 @@ test "rebalance falls back to the heuristic with no history" {
     defer arena.deinit();
     const rep = try rebalance(arena.allocator(), &.{}, &reg, &led, 0);
     try std.testing.expectEqualStrings("heuristic(cold-start)", rep.source);
+}
+
+// ---------------------------------------------------------------------------
+// Turn planning tests
+// ---------------------------------------------------------------------------
+
+fn tBucket(id: []const u8, kind: cat.Kind, granted: ?f64) cat.Bucket {
+    return .{ .id = id, .provider = "p", .kind = kind, .granted_usd = granted };
+}
+
+test "planTurn keeps the session model while it is healthy (no churn)" {
+    const models = [_]cat.Model{
+        .{ .ref = "p/session", .provider = "p", .id = "session", .in = 1.0, .out = 1.0, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
+        .{ .ref = "p/cheaper", .provider = "p", .id = "cheaper", .in = 0.1, .out = 0.1, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
+    };
+    const buckets = [_]cat.Bucket{tBucket("cash", .cash, 100)};
+    const reg = cat.Registry{ .buckets = &buckets };
+    const led = cat.Ledger{};
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const plan = (try planTurn(arena.allocator(), &models, &reg, &led, 0, null, "p/session",
+        .{ .class = .hard, .est = Est.fixed(1000, 100), .bar = 80 })).?;
+    try std.testing.expectEqual(TurnAction.keep, plan.action);
+    try std.testing.expectEqual(SwapReason.none, plan.reason);
+    try std.testing.expectEqualStrings("p/session", plan.choice.model.ref);
+}
+
+test "planTurn swaps off a draining model (>= drain threshold)" {
+    const models = [_]cat.Model{
+        .{ .ref = "p/session", .provider = "p", .id = "session", .in = 0.1, .out = 0.1, .cap = 80, .classes = &.{"hard"}, .bucket = "cred" },
+        .{ .ref = "p/other", .provider = "p", .id = "other", .in = 0.5, .out = 0.5, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
+    };
+    const buckets = [_]cat.Bucket{ tBucket("cred", .prepaid_credit, 10), tBucket("cash", .cash, 100) };
+    const reg = cat.Registry{ .buckets = &buckets, .drain_threshold = 90 };
+    const states = [_]cat.BucketState{.{ .id = "cred", .spent_usd = 9.0 }}; // 90%
+    const led = cat.Ledger{ .buckets = &states };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const plan = (try planTurn(arena.allocator(), &models, &reg, &led, 0, null, "p/session",
+        .{ .class = .hard, .est = Est.fixed(1000, 100), .bar = 80 })).?;
+    try std.testing.expectEqual(TurnAction.swap, plan.action);
+    try std.testing.expectEqual(SwapReason.draining, plan.reason);
+    try std.testing.expectEqualStrings("p/other", plan.choice.model.ref);
+}
+
+test "planTurn swaps off an exhausted bucket and says why" {
+    const models = [_]cat.Model{
+        .{ .ref = "p/session", .provider = "p", .id = "session", .in = 0.1, .out = 0.1, .cap = 80, .classes = &.{"hard"}, .bucket = "cred" },
+        .{ .ref = "p/other", .provider = "p", .id = "other", .in = 0.5, .out = 0.5, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
+    };
+    const buckets = [_]cat.Bucket{ tBucket("cred", .prepaid_credit, 10), tBucket("cash", .cash, 100) };
+    const reg = cat.Registry{ .buckets = &buckets };
+    const states = [_]cat.BucketState{.{ .id = "cred", .spent_usd = 10.5 }}; // over budget
+    const led = cat.Ledger{ .buckets = &states };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const plan = (try planTurn(arena.allocator(), &models, &reg, &led, 0, null, "p/session",
+        .{ .class = .hard, .est = Est.fixed(1000, 100), .bar = 80 })).?;
+    try std.testing.expectEqual(TurnAction.swap, plan.action);
+    try std.testing.expectEqual(SwapReason.exhausted, plan.reason);
+}
+
+test "planTurn swaps when the session model no longer clears the bar" {
+    const models = [_]cat.Model{
+        .{ .ref = "p/session", .provider = "p", .id = "session", .in = 0.1, .out = 0.1, .cap = 60, .classes = &.{"hard"}, .bucket = "cash" },
+        .{ .ref = "p/other", .provider = "p", .id = "other", .in = 0.5, .out = 0.5, .cap = 90, .classes = &.{"hard"}, .bucket = "cash" },
+    };
+    const buckets = [_]cat.Bucket{tBucket("cash", .cash, 100)};
+    const reg = cat.Registry{ .buckets = &buckets };
+    const led = cat.Ledger{};
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const plan = (try planTurn(arena.allocator(), &models, &reg, &led, 0, null, "p/session",
+        .{ .class = .hard, .est = Est.fixed(1000, 100), .bar = 80 })).?;
+    try std.testing.expectEqual(SwapReason.below_bar, plan.reason);
+    try std.testing.expectEqualStrings("p/other", plan.choice.model.ref);
+}
+
+test "planTurn reports the warn level of the model in use" {
+    const models = [_]cat.Model{
+        .{ .ref = "p/session", .provider = "p", .id = "session", .in = 0.1, .out = 0.1, .cap = 80, .classes = &.{"hard"}, .bucket = "cred" },
+    };
+    const buckets = [_]cat.Bucket{tBucket("cred", .prepaid_credit, 100)};
+    const reg = cat.Registry{ .buckets = &buckets, .warn_thresholds = &.{ 50, 75, 85 }, .drain_threshold = 90 };
+    const states = [_]cat.BucketState{.{ .id = "cred", .spent_usd = 75.0 }}; // 75%
+    const led = cat.Ledger{ .buckets = &states };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const plan = (try planTurn(arena.allocator(), &models, &reg, &led, 0, null, "p/session",
+        .{ .class = .hard, .est = Est.fixed(1000, 100), .bar = 80 })).?;
+    try std.testing.expectEqual(TurnAction.keep, plan.action);
+    try std.testing.expectEqual(@as(u8, 75), plan.warn_level);
+    try std.testing.expectApproxEqAbs(@as(f64, 75.0), plan.utilization_pct.?, 0.001);
+}
+
+test "planTurn starts a new session when there is none" {
+    const models = [_]cat.Model{
+        .{ .ref = "p/a", .provider = "p", .id = "a", .in = 0.1, .out = 0.1, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
+    };
+    const buckets = [_]cat.Bucket{tBucket("cash", .cash, 100)};
+    const reg = cat.Registry{ .buckets = &buckets };
+    const led = cat.Ledger{};
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const plan = (try planTurn(arena.allocator(), &models, &reg, &led, 0, null, "",
+        .{ .class = .hard, .est = Est.fixed(1000, 100), .bar = 80 })).?;
+    try std.testing.expectEqual(TurnAction.swap, plan.action);
+    try std.testing.expectEqual(SwapReason.new_session, plan.reason);
+}
+
+test "planTurn stays put when the draining model has no alternative" {
+    const models = [_]cat.Model{
+        .{ .ref = "p/only", .provider = "p", .id = "only", .in = 0.1, .out = 0.1, .cap = 80, .classes = &.{"hard"}, .bucket = "cred" },
+    };
+    const buckets = [_]cat.Bucket{tBucket("cred", .prepaid_credit, 10)};
+    const reg = cat.Registry{ .buckets = &buckets, .drain_threshold = 90 };
+    const states = [_]cat.BucketState{.{ .id = "cred", .spent_usd = 9.5 }}; // 95%, draining
+    const led = cat.Ledger{ .buckets = &states };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const plan = (try planTurn(arena.allocator(), &models, &reg, &led, 0, null, "p/only",
+        .{ .class = .hard, .est = Est.fixed(1000, 100), .bar = 80 })).?;
+    try std.testing.expectEqual(TurnAction.keep, plan.action);
+    try std.testing.expectEqualStrings("p/only", plan.choice.model.ref);
+}
+
+test "planTurn swaps to a model that still clears the bar" {
+    const models = [_]cat.Model{
+        .{ .ref = "p/session", .provider = "p", .id = "session", .in = 0.1, .out = 0.1, .cap = 80, .classes = &.{"hard"}, .bucket = "cred" },
+        .{ .ref = "p/toosmall", .provider = "p", .id = "toosmall", .in = 0.01, .out = 0.01, .cap = 60, .classes = &.{"hard"}, .bucket = "cash" },
+        .{ .ref = "p/good", .provider = "p", .id = "good", .in = 0.5, .out = 0.5, .cap = 85, .classes = &.{"hard"}, .bucket = "cash" },
+    };
+    const buckets = [_]cat.Bucket{ tBucket("cred", .prepaid_credit, 10), tBucket("cash", .cash, 100) };
+    const reg = cat.Registry{ .buckets = &buckets, .drain_threshold = 90 };
+    const states = [_]cat.BucketState{.{ .id = "cred", .spent_usd = 9.5 }};
+    const led = cat.Ledger{ .buckets = &states };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const plan = (try planTurn(arena.allocator(), &models, &reg, &led, 0, null, "p/session",
+        .{ .class = .hard, .est = Est.fixed(1000, 100), .bar = 80 })).?;
+    try std.testing.expectEqualStrings("p/good", plan.choice.model.ref); // never the sub-bar one
 }
