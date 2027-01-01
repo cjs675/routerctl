@@ -6,7 +6,9 @@
    "base_url": "https://openrouter.ai/api/v1",
    "api_key_env": "OPENROUTER_API_KEY",
    "litellm_prefix": "openrouter",
-   "price_source": "live:openrouter"
+   "price_source": "live:openrouter",
+   "flex": false,
+   "flex_note": "No batch/flex tier: every route is real-time. Must stay undiscounted."
   },
   "bedrock": {
    "kind": "direct",
@@ -14,7 +16,9 @@
    "litellm_prefix": "bedrock",
    "price_source": "live:aws-pricelist",
    "auth": "aws-iam",
-   "note": "Natively-priced models are covered by the AWS Bedrock credits (patched to $200). Anthropic Claude AND OpenAI GPT-5.x/6.x are billed via AWS Marketplace and are NOT credit-covered -> separate 'bedrock_spend' bucket (real money). Credits expire 2027-07-01."
+   "note": "Natively-priced models are covered by the AWS Bedrock credits (patched to $200). Anthropic Claude AND OpenAI GPT-5.x/6.x are billed via AWS Marketplace and are NOT credit-covered -> separate 'bedrock_spend' bucket (real money). Credits expire 2027-07-01.",
+   "flex": true,
+   "flex_note": "Batch inference: ~50% off list, async. Marked verified."
   },
   "alibaba": {
    "kind": "direct",
@@ -22,7 +26,9 @@
    "api_key_env": "DASHSCOPE_API_KEY",
    "litellm_prefix": "dashscope",
    "price_source": "static",
-   "scope": "qwen-models-only"
+   "scope": "qwen-models-only",
+   "flex": false,
+   "flex_note": "DashScope batch exists but is unverified here -> left undiscounted."
   },
   "gemini": {
    "kind": "direct",
@@ -30,7 +36,9 @@
    "api_key_env": "GOOGLE_APPLICATION_CREDENTIALS",
    "litellm_prefix": "vertex_ai",
    "price_source": "static",
-   "note": "Route via Vertex AI, not the Gemini Developer API - GCP credits normally apply to Vertex billing, not AI Studio. VERIFY in the billing console."
+   "note": "Route via Vertex AI, not the Gemini Developer API - GCP credits normally apply to Vertex billing, not AI Studio. VERIFY in the billing console.",
+   "flex": true,
+   "flex_note": "Vertex batch prediction: ~50% off list, async. Marked verified."
   },
   "copilot": {
    "kind": "subscription",
@@ -38,7 +46,9 @@
    "price_source": "none",
    "enabled": true,
    "note": "No official API. Select it and enter a model by hand if you use a device-flow shim.",
-   "manual": true
+   "manual": true,
+   "flex": false,
+   "flex_note": "No deferrable tier."
   },
   "azure": {
    "kind": "direct",
@@ -46,7 +56,9 @@
    "api_key_env": "AZURE_API_KEY",
    "price_source": "none",
    "manual": true,
-   "note": "Azure for Students / Azure OpenAI. Models are addressed by YOUR deployment name, so enter it by hand. Also needs AZURE_API_BASE (and optionally AZURE_API_VERSION)."
+   "note": "Azure for Students / Azure OpenAI. Models are addressed by YOUR deployment name, so enter it by hand. Also needs AZURE_API_BASE (and optionally AZURE_API_VERSION).",
+   "flex": false,
+   "flex_note": "Azure Batch API exists; no catalog models, left undiscounted."
   }
  },
  "buckets": [
@@ -151,6 +163,7 @@
   }
  ],
  "tiers": {
+  "_comment": "Price multiplier per service tier, relative to standard list price. Applied ONLY to providers marked \"flex\": true above. A multiplier applied to every provider scales all candidates equally and cannot change the ranking, so it would be a no-op for routing.",
   "standard": 1.0,
   "flex": 0.5,
   "batch": 0.5
