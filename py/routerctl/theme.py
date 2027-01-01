@@ -65,26 +65,23 @@ def _t(name: str, light: bool, **kw: int) -> Theme:
     return Theme(name, colors, light)
 
 
-# Ported from jobctl's palette so the two tools look like siblings.
+# A small editorial collection: low-saturation pigments, warm neutrals and one
+# restrained accent per theme. Deliberately no neon, no pure black/white.
+# Every text role clears 4.5:1 on both bg and selection; borders stay quiet.
 THEMES: tuple[Theme, ...] = (
-    _t("Mint", False, bg=0x121823, fg=0xE2E8F0, muted=0x8C9BB4, border=0x3D4C60,
-       selection=0x233848, accent=0x67E8C3, info=0x8ACBFF, ok=0x67E8C3, warning=0xFFD580, error=0xFF8787),
-    _t("Tokyo Night", False, bg=0x1A1B26, fg=0xC0CAF5, muted=0x98A4CE, border=0x51597C,
-       selection=0x292E42, accent=0x7AA2F7, info=0x7DCFFF, ok=0x9ECE6A, warning=0xE0AF68, error=0xF7768E),
-    _t("Catppuccin Mocha", False, bg=0x1E1E2E, fg=0xCDD6F4, muted=0xA6ADC8, border=0x585B70,
-       selection=0x313244, accent=0xCBA6F7, info=0x89DCEB, ok=0xA6E3A1, warning=0xF9E2AF, error=0xF38BA8),
-    _t("Dracula", False, bg=0x282A36, fg=0xF8F8F2, muted=0xB0B8DC, border=0x6272A4,
-       selection=0x44475A, accent=0xFF79C6, info=0x8BE9FD, ok=0x50FA7B, warning=0xF1FA8C, error=0xFF6969),
-    _t("Nord", False, bg=0x2E3440, fg=0xECEFF4, muted=0xB7C2D5, border=0x65758C,
-       selection=0x434C5E, accent=0x88C0D0, info=0x81A1C1, ok=0xA3BE8C, warning=0xEBCB8B, error=0xEA888E),
-    _t("Gruvbox Dark", False, bg=0x282828, fg=0xEBDBB2, muted=0xBDAE93, border=0x665C54,
-       selection=0x3C3836, accent=0xFABD2F, info=0x83A598, ok=0xB8BB26, warning=0xFE9D55, error=0xFB7271),
-    _t("Solarized Light", True, bg=0xFDF6E3, fg=0x344E56, muted=0x536B73, border=0x98A49C,
-       selection=0xEEE8D5, accent=0x006E74, info=0x185E9A, ok=0x547100, warning=0x925800, error=0xBC302C),
-    _t("GitHub Light", True, bg=0xFFFFFF, fg=0x1F2328, muted=0x59636E, border=0xAFB8C1,
-       selection=0xDDF4FF, accent=0x0550AE, info=0x6639BA, ok=0x116329, warning=0x953800, error=0xCF222E),
+    _t("Atelier", False, bg=0x141816, fg=0xE9E4D8, muted=0x9A9C90, border=0x39413B,
+       selection=0x222924, accent=0xC99A76, info=0x93A7B0, ok=0x9AAE97, warning=0xCDAE78, error=0xC9867C),
+    _t("Gallery", False, bg=0x141619, fg=0xE6E4DD, muted=0x91959B, border=0x363B40,
+       selection=0x22262A, accent=0xB5A582, info=0x8CA0AE, ok=0x96AA9F, warning=0xC9A977, error=0xBF857F),
+    _t("Botanica", False, bg=0x101713, fg=0xE3E7DC, muted=0x8E9B8F, border=0x2E3D34,
+       selection=0x1D2A22, accent=0xA8B28A, info=0x8BA6A0, ok=0x91B096, warning=0xC7A66A, error=0xC38179),
+    _t("Maison", True, bg=0xF4F2EB, fg=0x252A27, muted=0x62675F, border=0xD5D3C8,
+       selection=0xE7E4DA, accent=0x8A583C, info=0x405C68, ok=0x4E6451, warning=0x7B5B2B, error=0x8F493F),
+    _t("Studio", True, bg=0xF3F4F2, fg=0x22292B, muted=0x5B6468, border=0xD3D8D7,
+       selection=0xE5E8E6, accent=0x3F5C67, info=0x416B67, ok=0x4D6650, warning=0x765A2E, error=0x8C423B),
     Theme("Terminal", {r: None for r in ROLES}),
 )
+
 
 DEFAULT_THEME = THEMES[0]
 
@@ -247,17 +244,17 @@ class Painter:
         return f"{prefix}{text}\033[0m"
 
     def badge(self, text: str) -> str:
-        """Inverted accent: reads as a chip rather than as coloured prose."""
+        """Restrained chip: accent text on a soft selection wash."""
         if not self.enabled:
             return f"[{text}]"
-        rgb_bg = self.theme.rgb("accent")
-        if rgb_bg is None:
-            return f"\033[7m{text}\033[0m"
-        fg = self.theme.rgb("bg") or (0, 0, 0)
+        fg = self.theme.rgb("accent")
+        bg = self.theme.rgb("selection")
+        if fg is None or bg is None:
+            return f"\033[1m\033[7m {text} \033[0m"
         if self.depth == 3:
-            return f"\033[1m\033[48;2;{rgb_bg[0]};{rgb_bg[1]};{rgb_bg[2]}m\033[38;2;{fg[0]};{fg[1]};{fg[2]}m {text} \033[0m"
+            return f"\033[1m\033[48;2;{bg[0]};{bg[1]};{bg[2]}m\033[38;2;{fg[0]};{fg[1]};{fg[2]}m {text} \033[0m"
         if self.depth == 2:
-            return f"\033[1m\033[48;5;{_nearest_256(rgb_bg)}m\033[38;5;{_nearest_256(fg)}m {text} \033[0m"
+            return f"\033[1m\033[48;5;{_nearest_256(bg)}m\033[38;5;{_nearest_256(fg)}m {text} \033[0m"
         return f"\033[1m\033[7m {text} \033[0m"
 
     # -- domain mapping ----------------------------------------------------
