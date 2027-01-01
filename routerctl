@@ -2,12 +2,16 @@
 """
 routerctl - one command to run the whole thing.
 
-  ./routerctl              build, refresh catalog, start the LiteLLM proxy in the
+  routerctl                build, refresh catalog, start the LiteLLM proxy in the
                            background, then drop you into an interactive shell
-  ./routerctl doctor       check the environment
-  ./routerctl status       is the proxy up?
-  ./routerctl down         stop the proxy
-  ./routerctl <cmd> ...    passthrough to the router binary (head/pick/pool/...)
+  routerctl install        put `routerctl` on PATH (run it without ./ )
+  routerctl uninstall      remove it from PATH
+  routerctl pick           the model picker (provider -> model -> api key)
+  routerctl doctor         check the environment
+  routerctl status         is the proxy up?
+  routerctl down           stop the proxy
+  routerctl docs           serve the docs site locally
+  routerctl <cmd> ...      passthrough to the router binary (head/pool/ledger/...)
 
 The proxy is managed here: no second terminal. It is stopped on exit unless you
 pass --keep-alive.
@@ -580,6 +584,68 @@ def cmd_pick(args: list[str]) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------- install
+
+def _path_dirs() -> list[str]:
+    return [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+
+
+def _check_path(target_dir: Path) -> int:
+    if str(target_dir) not in _path_dirs():
+        say(f"{C['ye']}{target_dir} is not on your PATH.{C['r']}  Add this to your shell profile:")
+        say(f'  export PATH="{target_dir}:$PATH"')
+        return 1
+    say(f"run it from anywhere: {C['b']}routerctl{C['r']}")
+    return 0
+
+
+def cmd_install(argv: list[str]) -> int:
+    """Put `routerctl` on PATH so it can be run without ./ """
+    src = Path(__file__).resolve()
+    target_dir = Path(os.environ.get("ROUTER_BIN_DIR") or (Path.home() / ".local" / "bin"))
+    link = target_dir / "routerctl"
+
+    if "--remove" in argv or "-r" in argv:
+        try:
+            if link.is_symlink():
+                link.unlink()
+                say(f"removed {link}")
+            elif link.exists():
+                say(f"{link} exists but is not ours; leaving it alone")
+            else:
+                say("nothing to remove")
+        except Exception as e:
+            say(f"could not remove {link}: {e}")
+            return 1
+        return 0
+
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except Exception as e:
+        say(f"{C['re']}cannot create {target_dir}: {e}{C['r']}")
+        say("set ROUTER_BIN_DIR to a directory on your PATH and retry")
+        return 1
+
+    try:
+        if link.is_symlink() and link.resolve() == src:
+            say(f"already installed: {C['cy']}routerctl{C['r']} -> {link}")
+            return _check_path(target_dir)
+        link.unlink(missing_ok=True)
+        link.symlink_to(src)
+        say(f"installed  {C['cy']}routerctl{C['r']} -> {link}")
+    except OSError:
+        # No symlink support (or restricted): drop a tiny exec wrapper instead.
+        try:
+            link.write_text(f'#!/bin/sh\nexec "{src}" "$@"\n')
+            link.chmod(0o755)
+            say(f"installed  {C['cy']}routerctl{C['r']} -> {link} (wrapper)")
+        except Exception as e:
+            say(f"{C['re']}install failed: {e}{C['r']}")
+            return 1
+
+    return _check_path(target_dir)
+
+
 # ------------------------------------------------------------------------ docs
 
 def serve_docs() -> None:
@@ -670,6 +736,10 @@ def main() -> int:
     if argv and argv[0] == "docs":
         serve_docs()
         return 0
+    if argv and argv[0] == "install":
+        return cmd_install(argv[1:])
+    if argv and argv[0] == "uninstall":
+        return cmd_install(["--remove"])
 
     ap = argparse.ArgumentParser(prog="routerctl", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
