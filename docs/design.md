@@ -3,10 +3,10 @@
 This is the spec behind the engine. Everything here lives in
 `src/policy.zig` as pure functions, so it is testable without a network.
 
-## 1. Classification → capability bars
+## 1. Classification -> capability bars
 
 First the model set is filtered to the providers in your **profile**
-(`data/profile.json`) — see [CLI](cli.md#which-providers-do-you-have). An absent
+(`data/profile.json`) -- see [CLI](cli.md#which-providers-do-you-have). An absent
 profile means *all* providers, so nothing downstream can ever select a provider
 you do not have.
 
@@ -27,12 +27,12 @@ never cost tokens, so it is keyword-based, not a model call.
 
 Let
 
-- $x_{k,m} \ge 0$ — amount of class-$k$ work routed to model $m$,
-- $p_m$ — price of $m$ per unit,
-- $b(m)$ — the funding bucket of $m$,
-- $B_j$ — the **remaining** budget of bucket $j$,
-- $D_k$ — demand of class $k$,
-- $\mathcal{C}$ — the set of cash buckets.
+- $x_{k,m} \ge 0$ -- amount of class-$k$ work routed to model $m$,
+- $p_m$ -- price of $m$ per unit,
+- $b(m)$ -- the funding bucket of $m$,
+- $B_j$ -- the **remaining** budget of bucket $j$,
+- $D_k$ -- demand of class $k$,
+- $\mathcal{C}$ -- the set of cash buckets.
 
 Routing is a min-cost allocation LP:
 
@@ -64,7 +64,7 @@ $$
 $$
 
 *how many real dollars you save by having one more dollar in bucket $j$.* The
-primal per-class choice — take the $\arg\min_m$ of the reduced cost — is exactly the
+primal per-class choice -- take the $\arg\min_m$ of the reduced cost -- is exactly the
 ranking rule, with
 
 $$
@@ -91,7 +91,7 @@ and therefore:
 
 ## 4. Getting $\pi$: heuristic vs dual ascent
 
-### Fallback — analytic guess
+### Fallback -- analytic guess
 
 With no history we cannot price scarcity, so we fall back to an analytic estimate
 with $\dot s_j$ the 7-day burn rate per day and $d_j$ the days until expiry:
@@ -107,7 +107,7 @@ $$
 i.e. *"if the projected spend before expiry is small relative to the budget, we
 would waste it, so price it at zero."*
 
-### `router rebalance` — the real thing
+### `router rebalance` -- the real thing
 
 Solve the dual by **subgradient ascent** over the demand forecast from the ledger.
 Let $u_j^{(t)}$ be the spend the primal step routes into bucket $j$ at iteration
@@ -158,16 +158,16 @@ fresh dual value and falls back to the heuristic when there is none.
 | `lambda(b, st, now, ov) -> f64` | `src/policy.zig` | heuristic shadow price |
 | `lambdaOf(..., lset) -> f64` | `src/policy.zig` | dual value if fresh, else heuristic |
 | `viable(b, st) -> bool` | `src/policy.zig` | bucket not exhausted |
-| `effectiveCost(m, λ, est) -> Usd` | `src/policy.zig` | $c_m = p_m \lambda$, typed |
+| `effectiveCost(m, lambda, est) -> Usd` | `src/policy.zig` | $c_m = p_m \lambda$, typed |
 | `ranked(...) -> []Choice` | `src/policy.zig` | viable and $\ge$ bar, sorted by $c_m$ |
 | `pick(...) -> ?Choice` | `src/policy.zig` | `ranked()[0]` |
-| `rebalance(...) -> RebReport` | `src/policy.zig` | dual ascent → $\pi$ |
+| `rebalance(...) -> RebReport` | `src/policy.zig` | dual ascent -> $\pi$ |
 | `utilization(...)`, `warnLevel(...)` | `src/policy.zig` | quota meter + warnings |
 
 ## 6. Session affinity and graceful swap
 
 A stateless API sends the whole conversation on every request, so *every request
-is a turn boundary* — a swap between turns is seamless because the history is
+is a turn boundary* -- a swap between turns is seamless because the history is
 resent. The risk is the opposite: swapping **too eagerly** churns models
 mid-conversation. So the router holds a **session**.
 
@@ -184,7 +184,7 @@ $$
 with $\theta_{\text{drain}} = 90\%$ (`drain_threshold`). Warnings fire at the
 `warn_thresholds` crossings (50 / 75 / 85 %) so you see a limit coming before it
 bites. Session affinity means the router will *not* switch to a cheaper model
-just because one appears — it switches only when the current one is about to run
+just because one appears -- it switches only when the current one is about to run
 out.
 
 | swap reason | meaning |
@@ -203,13 +203,13 @@ Two safety properties:
   is honoured ahead of affinity, and still falls back if its budget is exhausted.
 
 Provider rate-limit headers (`X-RateLimit-Remaining`, `-Reset`) are observed
-after each call and stored in the ledger, which is what makes utilisation — and
-therefore `draining` — trustworthy for request-limited buckets.
+after each call and stored in the ledger, which is what makes utilisation -- and
+therefore `draining` -- trustworthy for request-limited buckets.
 
 ## 7. Types and purity
 
 The policy layer is deliberately pure: total functions over immutable inputs
 (`models`, `registry`, `ledger`, `clock`), no globals, no IO, no allocation in the
 hot path. Money is wrapped in a typed `Usd` so the compiler refuses to add a price
-to a token count. Enums are exhaustive — every `switch` covers all cases, the way
+to a token count. Enums are exhaustive -- every `switch` covers all cases, the way
 a functional language would force.
