@@ -72,18 +72,27 @@ the hooks **serialised**, queueing N in-flight requests behind one another.
 The hooks now `await asyncio.create_subprocess_exec(...)`. What remains is the
 spawn itself, which #3 removes.
 
-### 3. Kill the spawn: bridge in-process
+### 3. ~~Kill the spawn~~ - **done, via a daemon**
 
-The 2.78 ms is almost entirely process creation. Two ways out:
+The ~2.6 ms was almost entirely process creation. The fix is `router serve`: a
+daemon on a Unix socket that keeps the catalog, registry and provider profile
+resident and answers one JSON request per connection.
 
-- **FFI** -- build the policy as a shared library (`zig build -Dshared`,
-  exporting a `router_pick` C ABI), load it with `ctypes` in the hook. Takes the
-  cost to ~microseconds and removes the event-loop problem entirely.
-- **Daemon + Unix socket** -- `router serve --socket .run/router.sock`, hook talks
-  UDS. Keeps process isolation, still ~50-100 us.
+Measured, 400 calls each, release build:
 
-FFI is the highest-ROI change in this document: it deletes the per-request
-subprocess *and* fixes the concurrency serialisation in one move.
+| | p50 | p95 |
+|---|---|---|
+| socket | **0.146 ms** | 0.359 ms |
+| subprocess | 2.603 ms | 2.869 ms |
+
+**17.8x faster.** The hook prefers the socket and falls back to spawning when the
+daemon is not running, so nothing breaks without it. `routerctl` starts and stops
+it alongside the proxy.
+
+The daemon was chosen over FFI deliberately: both remove the spawn, but the daemon
+also gives a single writer (so no lock contention on the log), needs no
+shared-library lifetime management, and restarts trivially. FFI would save a
+further ~0.1 ms, which is noise beside a multi-second model call.
 
 ## P1 -- where the money is
 
@@ -137,7 +146,7 @@ described in [CLI](cli.md) (supply without a quality signal).
 
 ```
 1. ~~append-only ledger~~   (done: 64/64 concurrent, flat writes)
-2. FFI bridge                (deletes 2.64ms/request + event-loop blocking)
+2. ~~daemon bridge~~         (done: 0.146ms vs 2.603ms, 17.8x)
 3. cache-aware routing       (biggest real-money saving)
 4. backtest harness          (makes 3 measurable)
 5. flex/batch scheduler      (~50% off deferrable work)
