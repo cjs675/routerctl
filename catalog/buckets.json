@@ -14,7 +14,7 @@
    "litellm_prefix": "bedrock",
    "price_source": "live:aws-pricelist",
    "auth": "aws-iam",
-   "note": "Native models are covered by the $100 free-plan credit. Anthropic Claude is billed via AWS Marketplace and is NOT covered -> separate 'bedrock_spend' bucket. Free plan expires 2027-07-01 or when credits hit zero."
+   "note": "Natively-priced models are covered by the AWS Bedrock credits (patched to $200). Anthropic Claude AND OpenAI GPT-5.x/6.x are billed via AWS Marketplace and are NOT credit-covered -> separate 'bedrock_spend' bucket (real money). Credits expire 2027-07-01."
   },
   "alibaba": {
    "kind": "direct",
@@ -119,6 +119,16 @@
    "provider": "bedrock",
    "id_prefix": "anthropic.",
    "bucket": "bedrock_spend"
+  },
+  {
+   "provider": "bedrock",
+   "id_prefix": "openai.gpt-5",
+   "bucket": "bedrock_spend"
+  },
+  {
+   "provider": "bedrock",
+   "id_prefix": "openai.gpt-6",
+   "bucket": "bedrock_spend"
   }
  ],
  "tiers": {
@@ -132,7 +142,7 @@
   "hard": 80,
   "plan": 88
  },
- "head_bar": 90,
+ "head_bar": 88,
  "lambda_overrides": {
   "cash": 1.0,
   "free_quota": 0.02,
