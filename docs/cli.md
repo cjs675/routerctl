@@ -29,10 +29,10 @@ The router is **tailored to your subscriptions**, not a pile of models. `routerc
 setup` asks which providers you actually have (first run does this automatically):
 
 ```
-routerctl · which providers do you have?
- [x] bedrock     $200 credit · 2027-07-01        34 models   aws ok
+routerctl - which providers do you have?
+ [x] bedrock     $200 credit - 2027-07-01        34 models   aws ok
  [x] openrouter  $4 cash / free tier             24 models   needs OPENROUTER_API_KEY
- [x] alibaba     $90 credit · 2027-04-01          5 models   needs DASHSCOPE_API_KEY
+ [x] alibaba     $90 credit - 2027-04-01          5 models   needs DASHSCOPE_API_KEY
  [ ] gemini      $80 credit                       3 models   needs GOOGLE_APPLICATION_CREDENTIALS
  [ ] azure       $100 credit                      0 models   needs AZURE_API_KEY  (manual)
  [ ] copilot     subscription                     0 models   manual entry  (manual)
@@ -40,12 +40,12 @@ routerctl · which providers do you have?
 [space] toggle   [a] all   [enter] save   [q] cancel
 ```
 
-The selection is saved to `data/profile.json` and applied **everywhere** — the
-picker, `router pick`, and the LiteLLM hook — so you can't be routed to a provider
+The selection is saved to `data/profile.json` and applied **everywhere** -- the
+picker, `router pick`, and the LiteLLM hook -- so you can't be routed to a provider
 you don't have. Unselected providers stay visible but greyed out, and `space` in
 the picker toggles them on the spot.
 
-Providers marked **(manual)** have no model catalog to choose from — Azure
+Providers marked **(manual)** have no model catalog to choose from -- Azure
 addresses models by the deployment name *you* chose, and Copilot has no official
 API. For those the picker asks you for the name and remembers it in
 `catalog/manual.json`:
@@ -65,7 +65,7 @@ added azure/my-deployment
 `routerctl pick` opens an arrow-key picker:
 
 ```
-✨ Auto - let the router choose
+Auto - let the router choose
   bedrock       34 models   run: aws login
   openrouter    24 models   needs OPENROUTER_API_KEY
   alibaba        5 models   needs DASHSCOPE_API_KEY
@@ -114,8 +114,8 @@ vars are the safe path.
 
 | input | effect |
 |---|---|
-| `<text>` | chat — routed automatically per task |
-| `/model` | open the model picker (provider → model → api key) |
+| `<text>` | chat -- routed automatically per task |
+| `/model` | open the model picker (provider -> model -> api key) |
 | `/providers` | choose which providers you have |
 | `/unpin` | clear the pinned model, back to automatic routing |
 | `/session` | show the model this conversation is using |
@@ -135,8 +135,8 @@ vars are the safe path.
 router head                     # cheapest model clearing the head bar
 router pick "<task>" [--json]   # classify, then pick  (--est-in / --est-out / --auto / --fresh)
 router pool                     # best 3 models per task class
-router ledger                   # budgets, spend, λ, warnings  ([dual] or [heur])
-router rebalance                # solve the LP dual → shadow prices
+router ledger                   # budgets, spend, lambda, warnings  ([dual] or [heur])
+router rebalance                # solve the LP dual -> shadow prices
 router compact                  # fold old log events into the snapshot
 router profile                 # which providers are in use
 router session                  # show the active model (session affinity)
@@ -195,7 +195,7 @@ ledger view above is folded from it on read. That makes writes O(1) and means
 concurrent writers cannot lose each other's records. A pre-existing
 `data/ledger.json` is migrated into the log automatically, once.
 
-Because reads fold the log, run `router compact` now and then — it folds events
+Because reads fold the log, run `router compact` now and then -- it folds events
 older than the retention window into `data/ledger.snapshot.json` and drops them
 from the log, which keeps reads small without changing any totals.
 
