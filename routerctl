@@ -8,6 +8,7 @@ routerctl - one command to run the whole thing.
   routerctl chat           interactive shell only (assume the proxy is up)
   routerctl install        put `routerctl` on PATH (run it without ./ )
   routerctl uninstall      remove it from PATH
+  routerctl upgrade        pull the latest source from origin and rebuild
   routerctl setup          which providers do you actually have?
   routerctl pick           the model picker (provider -> model -> api key)
   routerctl clients        point opencode / codex / etc at the proxy
@@ -1388,6 +1389,116 @@ def cmd_install(argv: list[str]) -> int:
     return _check_path(target_dir)
 
 
+# ---------------------------------------------------------------------- upgrade
+
+def _git(*args: str, timeout: int = 30) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(ROOT), *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def cmd_upgrade(argv: list[str]) -> int:
+    """Pull the latest source from git and rebuild the engine.
+
+    Safe by default: it refuses to touch a dirty tree and only fast-forwards,
+    so local commits are never merged or rewritten behind your back.
+    """
+    check_only = "--check" in argv
+
+    if not shutil.which("git"):
+        say(f"{C['re']}git not found on PATH{C['r']} - cannot upgrade")
+        return 1
+    probe = _git("rev-parse", "--is-inside-work-tree")
+    if probe.returncode != 0 or probe.stdout.strip() != "true":
+        say(f"{C['re']}{ROOT} is not a git checkout{C['r']}")
+        say(f"  {C['dim']}clone it with: git clone https://github.com/cjs675/routerctl.git{C['r']}")
+        return 1
+
+    up = _git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+    if up.returncode != 0 or not up.stdout.strip():
+        branch = _git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "main"
+        default = _git("symbolic-ref", "--short", "refs/remotes/origin/HEAD").stdout.strip()
+        target = default if default.startswith("origin/") else f"origin/{branch}"
+        say(f"{C['re']}branch {branch} has no upstream{C['r']}")
+        say(f"  {C['dim']}track one with: git -C {ROOT} branch --set-upstream-to={target}{C['r']}")
+        return 1
+    upstream = up.stdout.strip()
+    remote = upstream.split("/", 1)[0]
+
+    say(f"{C['dim']}fetching {remote}...{C['r']}")
+    fetched = _git("fetch", "--prune", remote, timeout=120)
+    if fetched.returncode != 0:
+        err = (fetched.stderr or fetched.stdout).strip().splitlines()
+        say(f"{C['re']}fetch failed{C['r']}" + (f": {err[-1]}" if err else ""))
+        return 1
+
+    counts = _git("rev-list", "--left-right", "--count", f"HEAD...{upstream}")
+    if counts.returncode != 0:
+        say(f"{C['re']}could not compare against {upstream}{C['r']}")
+        return 1
+    ahead, behind = (int(x) for x in counts.stdout.split())
+    head = _git("rev-parse", "--short", "HEAD").stdout.strip() or "?"
+
+    if behind == 0:
+        say(f"  {C['gr']}already up to date{C['r']}  {C['dim']}{upstream} @ {head}{C['r']}")
+        if ahead:
+            say(f"  {C['dim']}note: {ahead} local commit(s) ahead of {upstream} (not pushed){C['r']}")
+        return 0
+
+    if check_only:
+        say(f"  {C['ye']}{behind} update(s) available{C['r']}  {C['dim']}{upstream}{C['r']}")
+        if ahead:
+            say(f"  {C['dim']}and {ahead} local commit(s) ahead (diverged){C['r']}")
+        say(f"  {C['dim']}run: routerctl upgrade{C['r']}")
+        return 0
+
+    if ahead:
+        say(f"{C['re']}local branch and {upstream} have diverged{C['r']} "
+            f"({ahead} ahead, {behind} behind)")
+        say(f"  {C['dim']}resolve manually, e.g. git -C {ROOT} pull --rebase{C['r']}")
+        return 1
+
+    dirty = _git("status", "--porcelain", "--untracked-files=no")
+    if dirty.stdout.strip():
+        say(f"{C['ye']}local changes would be overwritten{C['r']} - commit or stash them first:")
+        say(f"  {C['dim']}git -C {ROOT} status{C['r']}")
+        return 1
+
+    # Fast-forward only: never create a merge commit or rewrite local work.
+    pulled = _git("merge", "--ff-only", upstream, timeout=120)
+    if pulled.returncode != 0:
+        err = (pulled.stderr or pulled.stdout).strip().splitlines()
+        say(f"{C['re']}upgrade failed{C['r']}" + (f": {err[-1]}" if err else ""))
+        return 1
+    new = _git("rev-parse", "--short", "HEAD").stdout.strip() or "?"
+    say(f"  {C['gr']}updated{C['r']}  {head}..{new}  {C['dim']}({behind} commit(s)){C['r']}")
+    log = _git("log", "--oneline", "--no-decorate", f"{head}..{new}")
+    for line in (log.stdout.strip().splitlines())[:10]:
+        say(f"  {C['dim']}{line}{C['r']}")
+    if len(log.stdout.strip().splitlines()) > 10:
+        say(f"  {C['dim']}... and {len(log.stdout.strip().splitlines()) - 10} more{C['r']}")
+
+    changed = _git("diff", "--name-only", f"{head}..{new}").stdout.splitlines()
+    engine_changed = any(
+        path.startswith("src/") or path in ("build.zig", "build.zig.zon")
+        for path in changed
+    )
+    if engine_changed or not ROUTER_BIN.exists():
+        ensure_build(force=engine_changed)
+    if any(path.startswith("catalog/") for path in changed):
+        ensure_config(force=True)
+    else:
+        ensure_config()
+
+    if proxy_pid() is not None:
+        say(f"  {C['ye']}proxy is running old code{C['r']} - restart with: routerctl down && routerctl")
+    say(f"  {C['dim']}next run uses the new version{C['r']}")
+    return 0
+
+
 # ------------------------------------------------------------------------ docs
 
 def serve_docs() -> None:
@@ -1775,6 +1886,8 @@ def main() -> int:
         return cmd_install(argv[1:])
     if argv and argv[0] == "uninstall":
         return cmd_install(["--remove"])
+    if argv and argv[0] == "upgrade":
+        return cmd_upgrade(argv[1:])
 
     ap = argparse.ArgumentParser(prog="routerctl", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
