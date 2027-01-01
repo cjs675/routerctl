@@ -60,8 +60,21 @@ pub fn main(init: std.process.Init) !void {
         return error.NoCatalog;
     };
     const reg = try cat.readJson(cat.Registry, arena, io, cat.Paths.registry);
-    const led = cat.readJsonOr(cat.Ledger, arena, io, cat.Paths.ledger, .{});
     const now = policy.nowSec(io);
+
+    // Pure-append commands never read the log, so they stay O(1) no matter how
+    // much history has accumulated.
+    if (std.mem.eql(u8, cmd, "record")) {
+        try cmdRecord(arena, mf, reg, .{}, io, now, items);
+        return;
+    }
+    if (std.mem.eql(u8, cmd, "observe")) {
+        try cmdObserve(arena, .{}, io, now, items);
+        return;
+    }
+
+    // Ledger state is folded from the append-only log (migrates ledger.json once).
+    const led = try cat.loadLog(arena, io, cat.Paths.log, cat.Paths.ledger, now);
     const lset = cat.readJsonOr(cat.LambdaSet, arena, io, cat.Paths.lambdas, .{});
     const lp: ?*const cat.LambdaSet = if (lset.entries.len > 0) &lset else null;
     const pin = cat.readJsonOr(cat.Pin, arena, io, cat.Paths.pin, .{});
@@ -112,10 +125,6 @@ pub fn main(init: std.process.Init) !void {
         cmdLedger(reg, led, now, lp, json);
     } else if (std.mem.eql(u8, cmd, "rebalance")) {
         try cmdRebalance(arena, mf, reg, led, io, now, json);
-    } else if (std.mem.eql(u8, cmd, "record")) {
-        try cmdRecord(arena, mf, reg, led, io, now, items);
-    } else if (std.mem.eql(u8, cmd, "observe")) {
-        try cmdObserve(arena, led, io, now, items);
     } else {
         print("unknown command '{s}'\n", .{cmd});
         printHelp();
@@ -366,22 +375,12 @@ fn cmdRecord(arena: std.mem.Allocator, mf: cat.ModelsFile, reg: cat.Registry, le
         }
     }
 
-    var bst = std.ArrayList(cat.BucketState).empty;
-    var found = false;
-    for (led.buckets) |s| {
-        if (std.mem.eql(u8, s.id, bucket)) {
-            try bst.append(arena, .{ .id = s.id, .spent_usd = s.spent_usd + cost, .spent_7d_usd = s.spent_7d_usd + cost });
-            found = true;
-        } else try bst.append(arena, s);
-    }
-    if (!found) try bst.append(arena, .{ .id = bucket, .spent_usd = cost, .spent_7d_usd = cost });
+    _ = led; // state is derived from the log at read time
 
-    var evs = std.ArrayList(cat.Event).empty;
-    try evs.appendSlice(arena, led.events);
-    try evs.append(arena, .{ .ts = now, .bucket = bucket, .model = model, .class = klass, .in_tok = in_tok, .out_tok = out_tok, .cost = cost });
-
-    const newled = cat.Ledger{ .updated_at = now, .buckets = bst.items, .observed = led.observed, .events = evs.items };
-    try cat.writeJson(arena, io, cat.Paths.ledger, newled);
+    try cat.appendRecord(arena, io, cat.Paths.log, .{
+        .t = "e", .ts = now, .bucket = bucket, .model = model, .class = klass,
+        .in_tok = in_tok, .out_tok = out_tok, .cost = cost,
+    });
     print("recorded ${d:.6} on {s} ({s})\n", .{ cost, bucket, model });
 }
 
@@ -394,18 +393,12 @@ fn cmdObserve(arena: std.mem.Allocator, led: cat.Ledger, io: std.Io, now: i64, i
     const limit = if (flagValue(items, "--limit")) |v| (std.fmt.parseInt(u64, v, 10) catch null) else null;
     const reset = if (flagValue(items, "--reset")) |v| (std.fmt.parseInt(i64, v, 10) catch 0) else 0;
 
-    var obs = std.ArrayList(cat.Observed).empty;
-    var found = false;
-    for (led.observed) |o| {
-        if (std.mem.eql(u8, o.model, model)) {
-            try obs.append(arena, .{ .model = model, .remaining = remaining, .limit = limit, .reset_at = reset });
-            found = true;
-        } else try obs.append(arena, o);
-    }
-    if (!found) try obs.append(arena, .{ .model = model, .remaining = remaining, .limit = limit, .reset_at = reset });
+    _ = led; // state is derived from the log at read time
 
-    const newled = cat.Ledger{ .updated_at = now, .buckets = led.buckets, .observed = obs.items, .events = led.events };
-    try cat.writeJson(arena, io, cat.Paths.ledger, newled);
+    try cat.appendRecord(arena, io, cat.Paths.log, .{
+        .t = "o", .ts = now, .model = model,
+        .remaining = remaining, .limit = limit, .reset_at = reset,
+    });
     print("observed {s} remaining={?d} limit={?d}\n", .{ model, remaining, limit });
 }
 
