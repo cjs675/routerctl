@@ -14,7 +14,7 @@ k \in \{\text{trivial},\ \text{code},\ \text{hard},\ \text{plan}\},
 b_{\text{trivial}}=55,\quad b_{\text{code}}=70,\quad b_{\text{hard}}=80,\quad b_{\text{plan}}=88
 $$
 
-plus a separate **head bar** $b_{\text{head}} = 90$ for leadership/orchestration
+plus a separate **head bar** $b_{\text{head}} = 88$ for leadership/orchestration
 turns. Only models with capability $\ge b_k$ are candidates. The classifier must
 never cost tokens, so it is keyword-based, not a model call.
 
