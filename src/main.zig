@@ -2,6 +2,8 @@ const std = @import("std");
 const core = @import("core.zig");
 const cat = @import("catalog.zig");
 const policy = @import("policy.zig");
+const decide = @import("decide.zig");
+const serve = @import("serve.zig");
 
 const VERSION = "0.6.0-engine";
 
@@ -52,6 +54,13 @@ pub fn main(init: std.process.Init) !void {
     }
     if (std.mem.eql(u8, cmd, "--help") or std.mem.eql(u8, cmd, "-h") or std.mem.eql(u8, cmd, "help")) {
         printHelp();
+        return;
+    }
+
+    // Long-lived daemon: loads its own state and never returns.
+    if (std.mem.eql(u8, cmd, "serve")) {
+        const sock = flagValue(items, "--socket") orelse ".run/router.sock";
+        try serve.run(arena, io, sock);
         return;
     }
 
@@ -134,27 +143,8 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
-const PickJson = struct {
-    command: []const u8,
-    task_class: []const u8,
-    ref: []const u8,
-    provider: []const u8,
-    bucket: []const u8,
-    kind: []const u8,
-    capability: u8,
-    bar: u8,
-    lambda: f64,
-    cash_cost_usd: f64,
-    effective_cost_usd: f64,
-    price_known: bool,
-    warn_level: u8,
-    warn_pct: ?f64,
-    pinned: bool = false,
-    swapped: bool = false,
-    swap_reason: []const u8 = "none",
-    prev_ref: []const u8 = "",
-    session_turns: u64 = 0,
-};
+// The pick JSON shape is shared with the daemon; see src/decide.zig.
+const PickJson = decide.PickJson;
 
 const PickMeta = struct {
     command: []const u8,
@@ -214,25 +204,7 @@ fn emitPick(arena: std.mem.Allocator, meta: PickMeta, ch: policy.Choice, reg: *c
 
 /// If the user pinned a model and it is still viable, use it. Otherwise null
 /// so we fall back to cost-based routing (the pin's bucket may be exhausted).
-fn resolvePin(pin: cat.Pin, mf: cat.ModelsFile, reg: *const cat.Registry, led: *const cat.Ledger, now: i64, est: policy.Est) ?policy.Choice {
-    if (pin.ref.len == 0) return null;
-    for (mf.models) |*m| {
-        if (!std.mem.eql(u8, m.ref, pin.ref)) continue;
-        const b = reg.bucket(m.bucket) orelse return null;
-        const st = led.state(m.bucket);
-        if (!policy.viable(b, st)) return null;
-        const lam = policy.lambdaOf(b, st, now, reg.lambda_overrides, null);
-        return .{
-            .model = m,
-            .bucket = b,
-            .lambda = lam,
-            .cost = policy.effectiveCost(m.*, lam, est),
-            .cash = policy.cashCost(m.*, est),
-            .bar = 0,
-        };
-    }
-    return null;
-}
+// resolvePin now lives in src/decide.zig, shared with the daemon.
 
 fn cmdHead(arena: std.mem.Allocator, mf: cat.ModelsFile, reg: cat.Registry, led: cat.Ledger, now: i64, lset: ?*const cat.LambdaSet, json: bool) !void {
     const est = policy.Est.fixed(8000, 1500);
@@ -262,54 +234,32 @@ fn hasFlag(items: []const []const u8, name: []const u8) bool {
 
 fn cmdPick(arena: std.mem.Allocator, mf: cat.ModelsFile, reg: cat.Registry, led: cat.Ledger, isession: cat.Session, io: std.Io, now: i64, lset: ?*const cat.LambdaSet, pin: cat.Pin, items: []const []const u8, json: bool) !void {
     const task = firstPositional(items);
-    const class = core.classify(task);
-    var est = policy.Est.forPrompt(task);
-    if (flagValue(items, "--est-in")) |v| est.in_tokens = std.fmt.parseFloat(f64, v) catch est.in_tokens;
-    if (flagValue(items, "--est-out")) |v| est.out_tokens = std.fmt.parseFloat(f64, v) catch est.out_tokens;
-    const c = policy.Constraints{ .class = class, .est = est, .bar = policy.barFor(class, &reg), .require_fit = true };
-
-    if (!json) print("\nTASK [{s}] \"{s}\"\n", .{ class.toString(), task });
-
-    // 1) An explicit pin wins, unless --auto.
-    if (!hasFlag(items, "--auto")) {
-        if (resolvePin(pin, mf, &reg, &led, now, est)) |choice| {
-            try emitPick(arena, .{
-                .command = "pick",
-                .class = class,
-                .pinned = true,
-                .session_turns = isession.turns,
-            }, choice, &reg, &led, now, json);
-            return;
-        }
+    var opts = decide.Options{
+        .auto = hasFlag(items, "--auto"),
+        .fresh = hasFlag(items, "--fresh"),
+    };
+    if (flagValue(items, "--est-in")) |v| {
+        if (std.fmt.parseFloat(f64, v)) |n| {
+            opts.est_in = n;
+        } else |_| {}
+    }
+    if (flagValue(items, "--est-out")) |v| {
+        if (std.fmt.parseFloat(f64, v)) |n| {
+            opts.est_out = n;
+        } else |_| {}
     }
 
-    // 2) Session affinity, with a graceful swap before the budget runs out.
-    const current = if (hasFlag(items, "--fresh")) "" else isession.ref;
-    const p = (try policy.planTurn(arena, mf.models, &reg, &led, now, lset, current, c)) orelse {
-        print("no model clears the bar for [{s}]\n", .{class.toString()});
+    // Shared with the daemon (src/decide.zig), so both report identically.
+    const o = (try decide.decide(arena, io, mf, reg, led, isession, now, lset, pin, task, opts)) orelse {
+        print("no model clears the bar for [{s}]\n", .{core.classify(task).toString()});
         return;
     };
-
-    // Remember what we are using, so subsequent turns stay put.
-    const same = std.mem.eql(u8, p.choice.model.ref, isession.ref);
-    const next_session = cat.Session{
-        .ref = p.choice.model.ref,
-        .provider = p.choice.model.provider,
-        .started_at = if (same) isession.started_at else now,
-        .updated_at = now,
-        .turns = if (same) isession.turns + 1 else 1,
-    };
-    try cat.writeJson(arena, io, cat.Paths.session, next_session);
-
-    const leaving = p.action == .swap and current.len > 0;
-    try emitPick(arena, .{
-        .command = "pick",
-        .class = class,
-        .swapped = leaving,
-        .reason = if (leaving) p.reason.toString() else "none",
-        .prev_ref = if (leaving) isession.ref else "",
-        .session_turns = next_session.turns,
-    }, p.choice, &reg, &led, now, json);
+    if (json) {
+        out(o.json);
+        out("\n");
+        return;
+    }
+    decide.printHuman(o, &reg, &led, now);
 }
 
 fn cmdPool(arena: std.mem.Allocator, mf: cat.ModelsFile, reg: cat.Registry, led: cat.Ledger, now: i64, lset: ?*const cat.LambdaSet, json: bool) !void {
@@ -450,6 +400,7 @@ fn printHelp() void {
         \\  ledger            budget buckets, spend, shadow price, warnings
         \\  rebalance         solve the LP dual over recent demand -> shadow prices
         \\  compact           fold old log events into the snapshot (keeps reads small)
+        \\  serve             run a daemon on --socket (.run/router.sock) for the hook
         \\  pin <ref>         force one model (overrides cost routing until unpin)
         \\  unpin             clear the pin, back to automatic routing
         \\  record            --bucket B --model M --class C --in N --out N [--cost USD]
