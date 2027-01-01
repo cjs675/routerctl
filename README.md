@@ -75,6 +75,8 @@ src/core.zig               classifier
 src/catalog.zig            typed catalog + ledger + lambda-set I/O
 src/policy.zig             lambda, effective cost, bars, ranked/pick, rebalance (LP dual)
 src/main.zig               CLI
+src/decide.zig             the pick decision, shared by the CLI and the daemon
+src/serve.zig              daemon serving the hook over a Unix socket
 tools/build_catalog.py     catalog generator (live sources)
 bench/hotpath.py           hot-path micro-benchmark
 litellm/                   config generator + callbacks + run script
