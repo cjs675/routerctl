@@ -10,6 +10,25 @@ changes are grouped by milestone rather than by release. The final section,
 
 ### Added
 
+- **Fullscreen truecolor shader TUI** (`py/routerctl/motion.py`, `py/routerctl/tui.py`),
+  modelled on `jobctl` and replacing the old raw `curses` pickers:
+  - A 4-row half-block gradient wordmark (`router` / `routerctl`).
+  - A live 3D twisted ribbon shader projected onto the 2x4 dot grid of Unicode
+    Braille cells (depth lighting, travelling pulse wave, edge fade, signal tint).
+  - Double-buffered cell-grid compositor with run-coalesced truecolor ANSI emission
+    (zero flicker, zero external dependencies, SSH-safe).
+  - Rounded split panes with a live Inspector (side-by-side on wide terminals,
+    stacked on narrow ones) showing funding, expiry, shadow price, flex
+    eligibility, prompt cache rate, and credential status.
+  - `routerctl tui` (aliases: `ui`, `board`): 4-tab live monitor (`Providers`,
+    `Models`, `Budgets`, `Queue`) with live theme cycling (`t`), motion toggle
+    (`v` or `ROUTERCTL_NO_MOTION=1`), live filtering (`/`), provider toggles,
+    model pin/unpin, and a command palette modal (`Ctrl+P` / `:`).
+  - `routerctl setup` and `routerctl pick` now run on the same TUI instead of
+    plain inverted-video `curses`; setup dims unchecked providers and the picker
+    filters in place while toggling providers.
+  - Restores raw mode and the alternate screen on `Esc`, `Ctrl-C`, `SIGTERM` and
+    terminal resize.
 - **A presentation layer** (`py/routerctl/`: `theme`, `render`, `chrome`). Colour,
   layout and framing each have one home instead of being re-invented at every call
   site.
@@ -30,8 +49,10 @@ changes are grouped by milestone rather than by release. The final section,
 
 - **Colour leaked into pipes.** Colour was hardcoded 4-bit ANSI at every call site
   with no way to turn it off, so `routerctl doctor > file` wrote 12 raw escape
-  sequences into the file. Now: `NO_COLOR` is honoured, a non-TTY stdout is left
-  clean, `TERM=dumb` is respected, and `--color=always` overrides all of it.
+  sequences into the file. Now: `NO_COLOR` is honoured when non-empty, a non-TTY
+  stdout is left clean (including `routerctl theme` swatches), `TERM=dumb` is
+  respected, `/help` uses the live palette, and `--color=always` overrides all of
+  it.
 - **`routerctl` never looked in the repo's `.venv`.** `uv pip install
   "litellm[proxy]"` puts the proxy there, but discovery only checked `PATH`, so a
   stale `litellm` elsewhere would win -- or, as here, the install was invisible and
