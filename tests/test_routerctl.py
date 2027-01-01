@@ -1,0 +1,178 @@
+"""Regression tests for routerctl's presentation and post-pick flow.
+
+Run with: python3 -m unittest discover -s tests -v
+"""
+from __future__ import annotations
+
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "py"))
+
+from routerctl import theme as T  # noqa: E402
+from routerctl import tui as TUI  # noqa: E402
+
+loader = importlib.machinery.SourceFileLoader("routerctl_cli", str(ROOT / "routerctl"))
+spec = importlib.util.spec_from_loader("routerctl_cli", loader)
+rc = importlib.util.module_from_spec(spec)
+assert spec.loader is not None
+loader.exec_module(rc)
+
+
+def _tabs() -> tuple[list[TUI.TabSpec], str, str]:
+    item = TUI.ListItem(
+        value="bedrock/test-model",
+        title="bedrock/test-model",
+        subtitle="ready",
+        status="ok",
+        inspector_title="bedrock/test-model",
+        inspector_lines=[("model", "bedrock/test-model", "accent")],
+    )
+    tabs = [
+        TUI.TabSpec(name="Providers", badge="1", items=[TUI.ListItem(value="p", title="p")], list_title="Providers"),
+        TUI.TabSpec(name="Models", badge="1", items=[item], list_title="Models"),
+    ]
+    return tabs, "proxy up", "ok"
+
+
+class PickNextStepsTests(unittest.TestCase):
+    def test_pick_shows_harness_agnostic_next_steps(self):
+        models = [{
+            "ref": "bedrock/test-model",
+            "provider": "bedrock",
+            "cap": 90,
+            "in": 1.0,
+            "out": 2.0,
+            "bucket": "bedrock_credit",
+            "id": "test",
+            "source": "test",
+        }]
+        reg = {"providers": {"bedrock": {"enabled": True}}}
+        saved: list[tuple[str, str]] = []
+        out = io.StringIO()
+        T.configure("never")
+        rc.C = rc._palette()
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "load_catalog", lambda: (models, reg)), \
+             mock.patch.object(rc, "ensure_key", lambda *a, **k: True), \
+             mock.patch.object(rc, "write_pin", lambda ref, provider="": saved.append((ref, provider))), \
+             mock.patch.object(rc, "host_port", lambda: ("127.0.0.1", 4000)), \
+             mock.patch.object(rc, "master_key", lambda: "sk-test"), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_pick(["--select", "bedrock/test-model"])
+        self.assertEqual(code, 0)
+        self.assertEqual(saved, [("bedrock/test-model", "bedrock")])
+        text = out.getvalue()
+        for phrase in (
+            "routerctl clients",
+            "routerctl clients --env",
+            "http://127.0.0.1:4000/v1",
+            "sk-test",
+            "built-in shell",
+            "bedrock/test-model",
+        ):
+            self.assertIn(phrase, text)
+        self.assertNotIn("Start coding: ./routerctl", text)
+
+
+class _FakeScreen:
+    fd = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+
+class _ScriptedKeys:
+    def __init__(self, keys: list[str]):
+        self.keys = list(keys)
+
+    def read(self, timeout: float):
+        if not self.keys:
+            return "eof"
+        return self.keys.pop(0)
+
+
+class DashboardClientsOverlayTests(unittest.TestCase):
+    def setUp(self):
+        T.configure("never")
+
+    def _run(self, keys, *, clients_info=None, initial_clients=False, actions=None):
+        frames: list[tuple[str, str, str] | None] = []
+        orig = TUI.render_dashboard_screen
+
+        def spy(*args, **kwargs):
+            frames.append(kwargs.get("clients"))
+            return orig(*args, **kwargs)
+
+        tabs, status_top, status_role = _tabs()
+        with mock.patch.object(TUI, "_AltScreen", lambda: _FakeScreen()), \
+             mock.patch.object(TUI, "_KeyReader", lambda fd: _ScriptedKeys(keys)), \
+             mock.patch.object(TUI, "_term_size", lambda: (100, 28)), \
+             mock.patch.object(TUI, "render_dashboard_screen", spy), \
+             contextlib.redirect_stdout(io.StringIO()):
+            TUI.run_dashboard(
+                load_tabs=lambda: (tabs, status_top, status_role),
+                actions=actions or {},
+                palette_commands=[],
+                clients_info=clients_info,
+                initial_clients=initial_clients,
+            )
+        return frames
+
+    def test_renders_client_connection_overlay(self):
+        tabs, status_top, status_role = _tabs()
+        clients = ("http://127.0.0.1:4000/v1", "sk-test", "bedrock/test-model")
+        for w, h in ((100, 30), (60, 20), (40, 12)):
+            cv, _ = TUI.render_dashboard_screen(
+                w, h, T.find("Atelier"), 0.0, False,
+                tabs=tabs, active_tab=0, idx=0, top=0, query="",
+                status_top=status_top, status_role=status_role,
+                hints=[("jk", "move"), ("q", "quit")],
+                clients=clients,
+            )
+            lines = cv.to_plain().splitlines()
+            self.assertEqual(len(lines), h)
+            self.assertTrue(all(len(line) <= w for line in lines))
+            if w >= 60:
+                plain = "\n".join(lines)
+                for phrase in (
+                    "Use this model",
+                    "http://127.0.0.1:4000/v1",
+                    "routerctl clients",
+                    "--env",
+                    "built-in shell",
+                    "bedrock/test-model",
+                ):
+                    self.assertIn(phrase, plain)
+
+    def test_initial_clients_overlay_opens_and_esc_closes(self):
+        info = ("http://127.0.0.1:4000/v1", "sk-test", "bedrock/test-model")
+        frames = self._run(["esc", "q"], clients_info=lambda: info, initial_clients=True)
+        self.assertEqual(frames[0], info)
+        self.assertIsNone(frames[1])
+
+    def test_c_key_opens_clients_overlay(self):
+        info = ("http://127.0.0.1:4000/v1", "sk-test", "bedrock/test-model")
+        frames = self._run(["c", "esc", "q"], clients_info=lambda: info)
+        self.assertIsNone(frames[0])
+        self.assertEqual(frames[1], info)
+
+    def test_pin_action_opens_clients_overlay(self):
+        info = ("http://127.0.0.1:4000/v1", "sk-test", "bedrock/test-model")
+        actions = {"enter": lambda tab_i, item: "pinned" if tab_i == 1 else None}
+        frames = self._run(["2", "enter", "esc", "q"], clients_info=lambda: info, actions=actions)
+        self.assertIn(info, frames)
+
+
+if __name__ == "__main__":
+    unittest.main()
