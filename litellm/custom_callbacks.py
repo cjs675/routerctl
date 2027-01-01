@@ -114,9 +114,15 @@ class _PolicyHandler(CustomLogger):
                 for k in (
                     "task_class", "bucket", "kind", "capability", "bar",
                     "lambda", "effective_cost_usd", "cash_cost_usd",
-                    "warn_level", "warn_pct",
+                    "warn_level", "warn_pct", "swapped", "swap_reason",
+                    "prev_ref", "session_turns",
                 )
             }
+            if meta.get("swapped") and meta.get("swap_reason") not in (None, "", "none"):
+                log.warning(
+                    "router: swapped %s -> %s (%s)",
+                    meta.get("prev_ref") or "-", ref, meta.get("swap_reason"),
+                )
             if meta.get("warn_level"):
                 log.warning(
                     "router: bucket %s at %.0f%% (warn %s%%) -> %s",
