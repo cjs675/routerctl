@@ -94,6 +94,13 @@ uv pip install "litellm[proxy]"     # 1. the transport that talks to providers
 routerctl                           # 3. go
 ```
 
+Updating later is one command: `routerctl upgrade` fetches `origin`, fast-forwards
+safely (it refuses dirty trees and divergent branches), rebuilds the engine and
+restarts nothing behind your back -- if the proxy was up it tells you to restart
+it. `routerctl upgrade --check` reports whether updates are available. Prefer git
+by hand? `git -C /path/to/router pull --ff-only` does the same pull, then run
+`routerctl` or `routerctl --build`.
+
 `routerctl` builds the engine, works out the cheapest model that can do the job,
 starts the proxy in the background and opens the fullscreen dashboard. Press `s`
 for the chat shell, or pick **shell** from the command palette:
