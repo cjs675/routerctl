@@ -32,6 +32,24 @@ A naive `min($/token)` sorter burns your cash and lets expiring credits rot. The
 $\lambda$ column is the **shadow price** of each bucket -- its marginal value to
 you -- and it is computed, not guessed. See [Design](design.md) for the derivation.
 
+## Deferrable work: flex and batch
+
+Work that can wait -- overnight jobs, bulk summaries, test triage -- can go to a
+provider's flex/batch tier for about **half price**:
+
+```bash
+router pick "summarise every open issue" --tier flex
+```
+
+The discount is applied **per provider**, and that is not a detail. A multiplier
+applied to every provider scales all candidates equally, so it cannot change a
+single routing decision -- it would only shrink the number on the screen. Only a
+provider that really offers the tier is discounted, which is what lets a
+flex-capable model overtake a cheaper rival that has no flex tier. Measured on the
+reference trace: the session policy goes from \$0.1419 to **\$0.0710**, and the two
+`hard` turns change provider rather than just getting cheaper. See
+[Performance](perf.md#5-batch-flex-scheduling-routing-half-done).
+
 ## Architecture
 
 ```
