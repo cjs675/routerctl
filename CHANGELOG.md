@@ -8,6 +8,42 @@ changes are grouped by milestone rather than by release. The final section,
 
 ## [Unreleased]
 
+### Changed
+
+- **The session default is now the cheapest candidate: no loyalty.** `planTurn`
+  used to hold the session model whenever it was merely *healthy*, which is not the
+  same as cheap. It now stays only when staying is genuinely cheaper -- the prompt
+  prefix is already warm (a cache read beats re-prefilling), or the session model is
+  the cheapest option anyway. New swap reason `cheaper` for the case where there was
+  no cache to give up. Requested as "cheapest overall choice by default, regardless
+  of which model that means".
+
+### Measured
+
+The reference trace does not exercise this -- every turn's cheapest model stays
+cheapest, so `router backtest` reports the identical `$0.1419` before and after.
+The cost was latent, and it appears as soon as a credit starts to drain
+mid-conversation:
+
+| | session model | lambda | effective |
+|---|---|---|---|
+| before | `alibaba/qwen3-235b-a22b` (held) | 1.000 | $0.001762 |
+| after | `bedrock/qwen.qwen3-235b-a22b-2507-v1:0` | 0.000 | **$0.000000** |
+
+`swapped from alibaba/qwen3-235b-a22b (cheaper)`. The router was spending a credit
+that had stopped being free while an untouched, genuinely free one sat there -- a
+100 % overspend on every turn of that session. Reproduce with the commands in
+[docs/perf.md](docs/perf.md).
+
+### Rejected
+
+- **Sticker-price-first ("cheapest bill") was measured and declined.** It reports
+  $0.1194 (-15.9 %) for the session policy on the reference trace, but it routes
+  `code`, `hard` and `plan` to `openrouter_cash` / `bedrock_spend` -- real money,
+  including Claude and GPT-5.x on Bedrock, which are AWS Marketplace-billed and not
+  covered by the credits. It would spend cash while $200 of credit expires
+  2027-07-01, against this project's own budget rule.
+
 ### Added
 
 - **The deferrable queue** (`router queue`). The scheduling half of flex/batch:
@@ -344,7 +380,7 @@ dual of a min-cost allocation LP, solved by subgradient dual ascent
 
 ```bash
 zig build -Doptimize=ReleaseSafe     # build (Debug if you omit the flag)
-zig build test                       # 49 tests
+zig build test                       # 50 tests
 ./routerctl install                  # puts routerctl on PATH
 routerctl                            # wizard: providers, key, proxy, shell
 ./routerctl docs                     # serve the docs locally
@@ -380,6 +416,9 @@ fixed trace (`--queue` also seeds the queue) and `--restore` puts your own state
   offers a flex/batch tier, `tiers` says what it costs, and `Registry.tierMultiplier`
   is the only place that combines them. A global multiplier would be a no-op for
   routing.
+- The session has no loyalty: `planTurn` takes the cheapest candidate and stays
+  only when staying is genuinely cheaper (warm prefix, or cheapest anyway). The
+  cache exemption is the *only* reason to hold a model that is not the cheapest.
 - Scheduling is `src/queue.zig`: `routeFor` decides the tier, `plan` decides what
   may run now and what it saves. Dispatch is deliberately *not* here -- it depends
   on the provider, so `tools/queue_run.py` does it via a command you supply.
