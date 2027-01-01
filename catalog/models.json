@@ -1,11 +1,15 @@
 {
- "generated_at": "2027-01-01T19:21:20+00:00",
+ "generated_at": "2027-01-01T19:37:57+00:00",
  "bedrock_region": "us-east-2",
  "counts": {
   "total": 66,
   "live_priced": 24,
   "static_priced": 42,
   "skipped": 0
+ },
+ "sources": {
+  "live:openrouter": 24,
+  "static:estimated": 42
  },
  "skipped": [],
  "models": [
