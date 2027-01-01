@@ -138,7 +138,7 @@ tokens the provider billed as a cache read, and `router ledger` reports it:
 cache: 9000 of 20000 input tokens served from cache (45.0%)
 ```
 
-### 5. Batch / flex scheduling - routing half **done**
+### 5. Batch / flex scheduling - **done**
 
 Flex and batch tiers run ~**50 % cheaper**, so deferrable work (overnight jobs,
 bulk summaries, test triage) should be *time-shifted* to them.
@@ -152,10 +152,11 @@ a provider that really offers the tier is discounted. That is what lets a
 flex-capable model overtake a cheaper rival that has no flex tier, and what stops
 the router from pricing a discount it cannot purchase.
 
-The routing half is in: per-provider capability, plus a `--tier` path through
-`pick`, the daemon and the backtest. Measured with `router backtest` over the
-reproducible synthetic trace (`python3 bench/trace.py`: 10 requests, 6 code /
-2 hard / 2 plan, 40k in / 1.5k out):
+#### The routing half: which model, at what price
+
+`--tier` runs through `pick`, the daemon and the backtest. Measured with
+`router backtest` over the reproducible synthetic trace (`python3 bench/trace.py`:
+10 requests, 6 code / 2 hard / 2 plan, 40k in / 1.5k out):
 
 | tier | session policy | delta |
 |---|---|---|
@@ -182,19 +183,74 @@ Two things are worth reading out of that table.
 
 The standard rows are **byte-identical** before and after the change (session:
 10 turns / 2 switches / $0.1419 / 280000 cached), which is the regression check --
-asking for no tier changes nothing. Reproduce both:
+asking for no tier changes nothing.
+
+#### The scheduling half: *when*
+
+Routing alone cannot defer anything. `router queue` holds deferrable work and
+releases it into the tier: a durable append-only queue (`data/queue.ndjson`), a
+policy that decides what may run now, and a transport boundary
+(`tools/queue_run.py`) that submits and closes the job.
+
+The same reference trace, queued instead of replayed:
+
+```
+DEFERRABLE QUEUE  (10 job(s), 10 pending)
+  id                     state     tier      class   model                                  cost (list)     saving  note
+  q-1798836396-1         pending   batch     code    bedrock/qwen.qwen3-32b-v1:0            $  0.002225 $ 0.002225  outside_window
+  ...
+  q-1798836396-10        pending   batch     plan    bedrock/xai.grok-4.7                   $  0.023750 $ 0.023750  outside_window
+
+  ready now: 0  projected saving $0.000000
+  deferring everything pending saves $0.070970 against running it interactively
+  batch window (UTC 22:00-6:00) opens in 2h
+```
+
+**$0.070970** is the same saving the backtest measured independently
+($0.1419 - $0.0710), computed by the queue from the same `pick` the router ships.
+Two paths, one number. `ready now: 0` is the time-shift: batch work waits for the
+window. A deadline overrides it -- a deadline beats a discount:
+
+```
+$ router queue add "summarise the incident timeline" --tier batch --in 600
+$ router queue next
+
+READY TO DISPATCH (1 job(s), projected saving $0.000140)
+  q-1798836396-11  [trivial] tier flex (deadline_promoted)
+      bedrock/amazon.nova-micro-v1:0  $0.000140  (interactive $0.000280, saves $0.000140)
+```
+
+Draining it books the spend, so work the queue ran still moves the shadow prices:
+
+```
+$ python3 tools/queue_run.py --cmd '<your transport>'
+dispatched 10 job(s), 0 failed, projected saving $0.070970
+
+$ router ledger | grep bedrock_credit
+  bedrock_credit     prepaid_credit  spent $0.0710/100.00  left $99.9290  lam 0.02 [heur] [0%]
+```
+
+Note what happens next, because it is the router behaving correctly: once the queue
+books spend, that credit is no longer free, so `lam` rises off zero and the next
+projection moves. Deferring is only worth anything while the alternative costs real
+money.
+
+Reproduce all of it:
 
 ```bash
 zig build -Doptimize=ReleaseSafe
-python3 bench/trace.py
-router backtest                 # standard, the regression baseline
-router backtest --tier flex     # the deferrable tier
+python3 bench/trace.py                                  # the demand trace
+router backtest                                         # standard: $0.1419
+router backtest --tier flex                             # deferred: $0.0710
+python3 bench/trace.py --queue                          # queue the same work as batch
+router queue list                                       # held, saving $0.070970
+python3 bench/trace.py --queue --queue-tier flex        # queue it as flex instead
+python3 tools/queue_run.py --dry-run                    # then drain it
 ```
 
-Not done: the **queue**. Time-shifting means holding deferrable work and
-dispatching it to the provider's async batch endpoint. What is in place is the
-pricing and routing half, which is what makes a queue worth building -- a queue
-that dispatched to the wrong model would not save the 50 %.
+`--queue-tier flex` is there because batch jobs wait for a window and flex jobs do
+not: it makes a full drain reproducible at any hour rather than only between 22:00
+and 06:00 local.
 
 ### 6. Cascade with verification
 
@@ -259,5 +315,5 @@ described in [CLI](cli.md) (supply without a quality signal).
 2. ~~daemon bridge~~         (done: 0.146ms vs 2.603ms, 17.8x)
 3. cache-aware routing       (biggest real-money saving)
 4. backtest harness          (makes 3 measurable)
-5. flex/batch scheduler      (routing done: -50.0%; the queue is next)
+5. flex/batch scheduler      (done: -50.0% routed, queue holds and drains it)
 ```
