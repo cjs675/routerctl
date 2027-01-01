@@ -32,7 +32,7 @@ litellm_settings:
   drop_params: true
 ```
 
-Re-run it whenever the catalog changes (`./routerctl --refresh` does this).
+Re-run it whenever the catalog changes (`routerctl --refresh` does this).
 
 ## The hook
 
@@ -61,7 +61,7 @@ Two rules the bridge follows:
 ```bash
 uv pip install "litellm[proxy]"     # or pip install "litellm[proxy]"
 cp litellm/.env.example .env        # fill in keys
-./litellm/run.sh                    # or, better, ./routerctl
+routerctl                           # or: ./litellm/run.sh
 ```
 
 Then point any OpenAI-compatible client at `http://127.0.0.1:4000` with
