@@ -4,6 +4,6 @@ Split out of the single-file control plane so that colour, layout and chrome hav
 one home each instead of being re-invented at every call site. Nothing here knows
 how to route a request; nothing outside here writes an escape sequence.
 """
-from . import chrome, render, theme  # noqa: F401
+from . import chrome, motion, render, theme, tui  # noqa: F401
 
-__all__ = ["chrome", "render", "theme"]
+__all__ = ["chrome", "motion", "render", "theme", "tui"]
