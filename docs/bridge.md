@@ -75,6 +75,11 @@ answers routing decisions over a Unix socket (0.15 ms, versus ~2.6 ms to spawn a
 process per request). The hook prefers the socket and falls back to spawning if
 the daemon is not running, so it works either way.
 
+The daemon request also takes a `tier` field (`standard`, `flex` or `batch`), so a
+deferrable scheduler can ask for the cheaper tier over the same socket; an
+unrecognised name falls back to `standard`. The interactive hook does not send one,
+so nothing changes for it -- an editor session is always priced at standard list.
+
 ## Providers
 
 | router provider | LiteLLM prefix | notes |
