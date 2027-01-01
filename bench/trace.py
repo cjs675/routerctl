@@ -12,6 +12,13 @@ fixed synthetic coding trace instead, so anyone can regenerate them:
     router backtest --tier flex            # deferrable tier
     python3 bench/trace.py --restore       # put your own log back
 
+`--queue` also queues the same turns as deferrable work, which is how the
+deferrable-queue numbers are reproduced:
+
+    python3 bench/trace.py --queue
+    router queue list
+    python3 tools/queue_run.py --dry-run
+
 The trace is deliberately boring: one coding session, ten turns, four classes,
 timestamps inside the prompt-cache TTL so the session policy has a warm prefix to
 protect. What it is not is real: it says nothing about your own mix of work.
@@ -20,12 +27,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LOG = ROOT / "data" / "log.ndjson"
-BACKUP = ROOT / "data" / "log.ndjson.trace-backup"
+QUEUE = ROOT / "data" / "queue.ndjson"
+BACKUP_SUFFIX = ".trace-backup"
+BIN = ROOT / "zig-out" / "bin" / "router"
 
 # (class, in_tokens, out_tokens) per turn. 40k in / 1.5k out is a realistic
 # coding turn: a big resent prefix and a short answer.
@@ -63,29 +73,74 @@ def build(now: int) -> list[dict]:
     return out
 
 
+# Task text per class, so a queued job classifies the way the trace says it should.
+# `--class` is passed anyway; this is what a real submitter would write.
+QUEUE_TASKS = {
+    "code": "add a retry to the upload helper",
+    "hard": "refactor the ledger fold and fix the race",
+    "plan": "design the approach for the scheduler",
+    "trivial": "summarise the open issues",
+}
+
+
+def seed_queue(tier: str) -> int:
+    """Queue the same turns as deferrable work, so the queue can be measured too."""
+    if not BIN.exists():
+        print(f"! build first: zig build -Doptimize=ReleaseSafe  ({BIN} missing)")
+        return 1
+    QUEUE.parent.mkdir(exist_ok=True)
+    n = 0
+    for cls, in_tok, out_tok in TURNS:
+        out = subprocess.run(
+            [str(BIN), "queue", "add", QUEUE_TASKS[cls],
+             "--class", cls, "--est-in", str(in_tok), "--est-out", str(out_tok),
+             "--tier", tier],
+            capture_output=True, text=True,
+        )
+        if out.returncode != 0:
+            print(f"! queue add failed: {out.stderr.strip()}")
+            return 1
+        n += 1
+    print(f"queued {n} deferrable job(s) in {QUEUE} (tier {tier})")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     ap.add_argument("--restore", action="store_true",
-                    help="restore the log saved by a previous run and exit")
+                    help="restore the log (and queue) saved by a previous run and exit")
     ap.add_argument("--force", action="store_true",
-                    help="overwrite an existing log without saving a backup")
+                    help="overwrite existing files without saving a backup")
+    ap.add_argument("--queue", action="store_true",
+                    help="also queue the same turns as deferrable work")
+    ap.add_argument("--queue-tier", default="batch", choices=["batch", "flex", "standard"],
+                    help="tier for --queue jobs (batch is held for the window; flex is not)")
     args = ap.parse_args()
 
+    targets = [LOG] + ([QUEUE] if args.queue else [])
+
     if args.restore:
-        if not BACKUP.exists():
-            print(f"nothing to restore: {BACKUP} does not exist")
+        restored = 0
+        for p in (LOG, QUEUE):
+            b = p.with_suffix(p.suffix + BACKUP_SUFFIX)
+            if b.exists():
+                p.write_bytes(b.read_bytes())
+                b.unlink()
+                print(f"restored {p}")
+                restored += 1
+        if not restored:
+            print("nothing to restore")
             return 1
-        LOG.write_bytes(BACKUP.read_bytes())
-        BACKUP.unlink()
-        print(f"restored your log from {BACKUP}")
         return 0
 
-    if LOG.exists() and LOG.stat().st_size > 0 and not args.force:
-        if BACKUP.exists():
-            print(f"! {BACKUP} already exists - run --restore first, or pass --force")
-            return 1
-        BACKUP.write_bytes(LOG.read_bytes())
-        print(f"saved your log to {BACKUP} (restore with: python3 bench/trace.py --restore)")
+    for p in targets:
+        b = p.with_suffix(p.suffix + BACKUP_SUFFIX)
+        if p.exists() and p.stat().st_size > 0 and not args.force:
+            if b.exists():
+                print(f"! {b} already exists - run --restore first, or pass --force")
+                return 1
+            b.write_bytes(p.read_bytes())
+            print(f"saved your {p.name} to {b.name} (restore: python3 bench/trace.py --restore)")
 
     LOG.parent.mkdir(exist_ok=True)
     events = build(int(time.time()))
@@ -97,6 +152,13 @@ def main() -> int:
     print(f"wrote {len(events)} synthetic request(s) to {LOG}")
     print(f"  classes: {', '.join(f'{k}={v}' for k, v in sorted(classes.items()))}")
     print("  now: router backtest [--tier flex]")
+
+    if args.queue:
+        # A fresh queue, or the demo is not reproducible.
+        QUEUE.unlink(missing_ok=True)
+        if seed_queue(args.queue_tier) != 0:
+            return 1
+        print("  now: router queue list && python3 tools/queue_run.py --dry-run")
     return 0
 
 
