@@ -1,0 +1,25 @@
+# Zig build artifacts
+.zig-cache/
+zig-out/
+
+# Runtime state (ledger, fetched catalogs)
+data/
+.run/
+site/
+*.log
+
+# Regenerable fetch cache (~1MB, rebuilt by tools/build_catalog.py)
+catalog/openrouter.models.json
+
+# Secrets (but keep the example)
+.env
+.env.*
+!litellm/.env.example
+
+# Misnamed compiled artifact that was accidentally committed
+cli.ts
+
+# OS
+.DS_Store
+__pycache__/
+*.pyc
