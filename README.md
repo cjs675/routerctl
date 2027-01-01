@@ -48,20 +48,22 @@ trace. See [Performance](docs/perf.md#5-batch-flex-scheduling-done).
 `routerctl` is the control plane, and it is meant to be looked at. It ships a
 zero-dependency truecolor terminal UI modelled on `jobctl`: a gradient
 half-block wordmark, a live 3D twisted ribbon shader projected onto Braille dots,
-rounded split panes with a live inspector, nine themes, and a command palette.
+rounded split panes with a live inspector, five editorial themes, and a
+command palette.
 
 ```bash
 routerctl tui                   # fullscreen dashboard: providers, models, budgets, queue
 routerctl setup                 # provider multi-select with live ribbon & inspector
 routerctl pick                  # provider -> model picker with capability & cache inspector
 routerctl theme                 # list themes
-routerctl theme "tokyo night"   # set one; it persists
+routerctl theme "maison"        # set one; it persists
 routerctl ledger                # budgets as a table, with usage meters
 ```
 
-Nine themes ship, including light ones for daylight terminals. Press `t` inside
-any screen to cycle themes live, `v` to pause motion (or set
-`ROUTERCTL_NO_MOTION=1`), `/` to filter, `Enter` to pin a model, and `Ctrl+P`
+Six themes ship: Atelier (default), Gallery and Botanica in dark, Maison and
+Studio in light, plus Terminal. Press `t` inside any screen to cycle themes
+live, `v` to pause motion (or set `ROUTERCTL_NO_MOTION=1`), `/` to filter,
+`Enter` to pin a model, and `Ctrl+P`
 (or `:`) for the command palette. The dashboard tabs toggle providers and unpin
 models without leaving the screen, and `s` drops into the chat shell. Colour is
 **only emitted when it belongs there**: `NO_COLOR` is honoured when non-empty, a
