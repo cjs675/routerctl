@@ -1,0 +1,169 @@
+"""
+custom_callbacks.py - the LiteLLM <-> router bridge.
+
+  pre-call : ask `router pick <last user msg> --json` which deployment to use,
+             then rewrite data["model"]. Emits warnings when a bucket crosses a
+             threshold.
+  post-call: `router record` the real token usage against the bucket.
+
+Design rule: FAIL OPEN. If the router binary is missing or errors, the request
+still goes through on a safe default model. The router must never break your editor.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import subprocess
+from pathlib import Path
+
+try:  # allow `python3 -m py_compile` without litellm installed
+    from litellm.integrations.custom_logger import CustomLogger
+except Exception:  # pragma: no cover
+    class CustomLogger:  # type: ignore
+        pass
+
+log = logging.getLogger("router.policy")
+
+ROOT = Path(os.environ.get("ROUTER_ROOT", Path(__file__).resolve().parent.parent))
+ROUTER_BIN = os.environ.get("ROUTER_BIN", str(ROOT / "zig-out" / "bin" / "router"))
+DEFAULT_MODEL = os.environ.get("ROUTER_DEFAULT_MODEL", "openrouter/anthropic/claude-haiku-5.5")
+TIMEOUT = float(os.environ.get("ROUTER_TIMEOUT", "5"))
+
+
+def _load_catalog() -> dict:
+    try:
+        data = json.loads((ROOT / "catalog" / "models.json").read_text())
+        return {m["ref"]: m for m in data.get("models", [])}
+    except Exception as e:  # pragma: no cover
+        log.warning("router: cannot load catalog: %s", e)
+        return {}
+
+
+CATALOG = _load_catalog()
+
+
+def _router(args: list[str], timeout: float = TIMEOUT) -> str | None:
+    try:
+        p = subprocess.run([ROUTER_BIN, *args], capture_output=True, text=True, timeout=timeout)
+        if p.returncode != 0:
+            log.warning("router: exit %s: %s", p.returncode, (p.stderr or "").strip()[:200])
+            return None
+        return p.stdout.strip()
+    except Exception as e:
+        log.warning("router: subprocess failed: %s", e)
+        return None
+
+
+def _last_user_text(data: dict) -> str:
+    for m in reversed(data.get("messages") or []):
+        if m.get("role") != "user":
+            continue
+        c = m.get("content")
+        if isinstance(c, str):
+            return c
+        if isinstance(c, list):
+            return " ".join(p.get("text", "") for p in c if isinstance(p, dict))
+    return ""
+
+
+def _chars(data: dict) -> int:
+    total = 0
+    for m in data.get("messages") or []:
+        c = m.get("content")
+        if isinstance(c, str):
+            total += len(c)
+        elif isinstance(c, list):
+            total += sum(len(p.get("text", "")) for p in c if isinstance(p, dict))
+    return total
+
+
+def _usage(response_obj) -> tuple[int, int]:
+    u = getattr(response_obj, "usage", None)
+    if u is None and isinstance(response_obj, dict):
+        u = response_obj.get("usage")
+    if u is None:
+        return (0, 0)
+
+    def get(k: str) -> int:
+        v = u.get(k) if isinstance(u, dict) else getattr(u, k, 0)
+        return int(v or 0)
+
+    return (get("prompt_tokens"), get("completion_tokens"))
+
+
+class _PolicyHandler(CustomLogger):
+    async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
+        try:
+            text = _last_user_text(data)
+            est_in = max(1, _chars(data) // 4)
+            meta: dict = {}
+            out = _router(["pick", text, "--json", "--est-in", str(est_in), "--est-out", "1500"])
+            if out:
+                try:
+                    meta = json.loads(out)
+                except Exception:
+                    meta = {}
+            ref = meta.get("ref") or DEFAULT_MODEL
+            if ref not in CATALOG:
+                log.warning("router: pick %s not in catalog; defaulting", ref)
+                ref = DEFAULT_MODEL
+            data["model"] = ref
+            data.setdefault("metadata", {})["router"] = {
+                k: meta.get(k)
+                for k in (
+                    "task_class", "bucket", "kind", "capability", "bar",
+                    "lambda", "effective_cost_usd", "cash_cost_usd",
+                    "warn_level", "warn_pct",
+                )
+            }
+            if meta.get("warn_level"):
+                log.warning(
+                    "router: bucket %s at %.0f%% (warn %s%%) -> %s",
+                    meta.get("bucket"), meta.get("warn_pct") or 0, meta.get("warn_level"), ref,
+                )
+        except Exception as e:
+            log.warning("router: pre-call hook error: %s", e)
+        return data
+
+    async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
+        try:
+            ref = kwargs.get("model") or (kwargs.get("litellm_params") or {}).get("model") or ""
+            entry = CATALOG.get(ref)
+            if not entry:
+                return
+            in_tok, out_tok = _usage(response_obj)
+            if in_tok or out_tok:
+                _router([
+                    "record", "--bucket", entry["bucket"], "--model", ref,
+                    "--in", str(in_tok), "--out", str(out_tok),
+                ])
+            self._observe_headers(kwargs, ref)
+        except Exception as e:
+            log.warning("router: log hook error: %s", e)
+
+    @staticmethod
+    def _observe_headers(kwargs, ref: str) -> None:
+        """Feed provider rate-limit headers into the ledger (OpenRouter sends these)."""
+        try:
+            slo = kwargs.get("standard_logging_object") or {}
+            hdrs = slo.get("response_headers") or kwargs.get("response_headers")
+            if not isinstance(hdrs, dict):
+                return
+            low = {k.lower(): v for k, v in hdrs.items()}
+            rem, lim, rst = low.get("x-ratelimit-remaining"), low.get("x-ratelimit-limit"), low.get("x-ratelimit-reset")
+            if rem is None and lim is None:
+                return
+            args = ["observe", "--model", ref]
+            if rem is not None:
+                args += ["--remaining", str(int(float(rem)))]
+            if lim is not None:
+                args += ["--limit", str(int(float(lim)))]
+            if rst is not None:
+                args += ["--reset", str(int(float(rst)))]
+            _router(args)
+        except Exception:
+            pass
+
+
+proxy_handler_instance = _PolicyHandler()
