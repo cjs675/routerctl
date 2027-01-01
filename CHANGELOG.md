@@ -75,6 +75,12 @@ queue's spend is correct, not a regression.
   original zigRoute iteration, which answers `router queue list` with a TUI and
   `error: NoCatalog`. `install` now links the engine too, is idempotent, and
   `install --remove` removes both.
+- **`bench/trace.py --queue` and `tools/queue_run.py` only worked from the repo
+  root.** Both invoke the engine, which resolves `catalog/` and `data/` relative to
+  the working directory, so seeding or draining the queue from anywhere else failed
+  with `error: NoCatalog`. They now run the engine with the repo as its working
+  directory. Found by running the documented commands from `/tmp` instead of the
+  repo root, which is the only way to notice.
 - **The engine only worked from the repo root.** It resolves `catalog/` and
   `data/` relative to the working directory, so `router ledger` (or any
   `routerctl <cmd>` passthrough) run from anywhere else died with
