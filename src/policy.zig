@@ -58,8 +58,11 @@ pub const Choice = struct {
     bucket: *const cat.Bucket,
     lambda: f64,
     cost: Usd, // effective (lambda-weighted)
-    cash: f64, // sticker cost
+    cash: f64, // sticker cost, after the tier discount
     bar: u8,
+    /// Price multiplier from the service tier actually available to this model's
+    /// provider: 1.0 unless the provider offers the requested deferrable tier.
+    tier_mul: f64 = 1.0,
 };
 
 pub const Constraints = struct {
@@ -71,6 +74,10 @@ pub const Constraints = struct {
     /// expires, so affinity is only worth holding while the prefix is plausibly
     /// warm. null means "assume warm".
     idle_seconds: ?i64 = null,
+    /// Service tier to price for. `flex`/`batch` are the deferrable tiers: only
+    /// providers that offer them are discounted, so this changes the routing and
+    /// not merely the accounting.
+    tier: cat.Tier = .standard,
 };
 
 pub fn nowSec(io: std.Io) i64 {
@@ -145,8 +152,15 @@ pub fn cashCost(m: cat.Model, est: Est) f64 {
     return (est.in_tokens * m.in + est.out_tokens * m.out) / 1_000_000.0;
 }
 
-pub fn effectiveCost(m: cat.Model, lam: f64, est: Est) Usd {
-    return Usd.from(cashCost(m, est) * lam);
+/// Sticker cost after the service-tier discount. `mul` comes from
+/// `Registry.tierMultiplier`, which is 1.0 unless the model's provider really
+/// offers the requested tier.
+pub fn tieredCashCost(m: cat.Model, est: Est, mul: f64) f64 {
+    return cashCost(m, est) * mul;
+}
+
+pub fn effectiveCost(m: cat.Model, lam: f64, est: Est, mul: f64) Usd {
+    return Usd.from(tieredCashCost(m, est, mul) * lam);
 }
 
 pub fn barFor(class: core.TaskClass, reg: *const cat.Registry) u8 {
@@ -185,14 +199,18 @@ pub fn ranked(
         const st = ledger.state(m.bucket);
         if (!viable(b, st)) continue;
         const lam = lambdaOf(b, st, now, reg.lambda_overrides, lset);
-        const cost = effectiveCost(m.*, lam, c.est);
+        // The tier discount is per provider: a provider with no flex tier keeps
+        // full list price, so the discount cannot cancel out of the ranking.
+        const mul = reg.tierMultiplier(m.provider, c.tier);
+        const cost = effectiveCost(m.*, lam, c.est, mul);
         try list.append(allocator, .{
             .model = m,
             .bucket = b,
             .lambda = lam,
             .cost = cost,
-            .cash = cashCost(m.*, c.est),
+            .cash = cashCost(m.*, c.est) * mul,
             .bar = c.bar,
+            .tier_mul = mul,
         });
     }
     const items = list.items;
@@ -239,6 +257,7 @@ pub const SwapReason = enum {
     unavailable,
     cache_cold,
     cache_value,
+    deferred,
 
     pub fn toString(self: SwapReason) []const u8 {
         return @tagName(self);
@@ -247,10 +266,11 @@ pub const SwapReason = enum {
 
 /// Cost of the next turn on `m`. `warm` bills the prefix at the provider's
 /// cached input rate; cold bills the whole prompt at full price, which is what
-/// switching to a model without the cached prefix costs.
-pub fn turnCost(m: cat.Model, est: Est, lam: f64, warm: bool) f64 {
+/// switching to a model without the cached prefix costs. `mul` is the service
+/// tier multiplier for this model's provider (1.0 for standard).
+pub fn turnCost(m: cat.Model, est: Est, lam: f64, warm: bool, mul: f64) f64 {
     const in_price = if (warm) m.in * m.cache_read else m.in;
-    return ((est.in_tokens * in_price + est.out_tokens * m.out) / 1_000_000.0) * lam;
+    return ((est.in_tokens * in_price + est.out_tokens * m.out) / 1_000_000.0) * lam * mul;
 }
 
 pub const TurnPlan = struct {
@@ -280,6 +300,25 @@ pub fn planTurn(
 
     const drain_pct: f64 = @floatFromInt(reg.drain_threshold);
 
+    // Deferrable work is not a conversation: there is no warm prefix worth
+    // protecting, and the entire point of the tier is to take the cheapest
+    // option it allows. So affinity is dropped and we take the best candidate.
+    // Without this, a session sitting on a provider with no flex tier would
+    // never move to the cheaper flex one, and the discount would never land.
+    if (c.tier != .standard) {
+        const best = r[0];
+        const bsame = std.mem.eql(u8, best.model.ref, session_ref);
+        const bpct = utilization(reg, ledger, best.bucket, now);
+        return TurnPlan{
+            .action = if (bsame) .keep else .swap,
+            .reason = if (bsame) .none else .deferred,
+            .choice = best,
+            .utilization_pct = bpct,
+            .warn_level = if (bpct) |p| warnLevel(reg, p) else 0,
+            .prev_ref = session_ref,
+        };
+    }
+
     // A provider's prompt cache expires. Once a session has been idle past that,
     // affinity protects nothing, and holding it would just refuse the cheapest
     // model for no benefit.
@@ -297,10 +336,10 @@ pub fn planTurn(
                 // unlimited amount. If a cold alternative is cheaper even after
                 // paying to re-prefill it, move.
                 if (ch.model.cache_read < 1.0) {
-                    const warm_cost = turnCost(ch.model.*, c.est, ch.lambda, true);
+                    const warm_cost = turnCost(ch.model.*, c.est, ch.lambda, true, ch.tier_mul);
                     for (r) |alt| {
                         if (std.mem.eql(u8, alt.model.ref, session_ref)) continue;
-                        const cold_cost = turnCost(alt.model.*, c.est, alt.lambda, false);
+                        const cold_cost = turnCost(alt.model.*, c.est, alt.lambda, false, alt.tier_mul);
                         if (cold_cost < warm_cost) {
                             const apct = utilization(reg, ledger, alt.bucket, now);
                             return TurnPlan{
@@ -917,4 +956,120 @@ test "planTurn swaps to a model that still clears the bar" {
     const plan = (try planTurn(arena.allocator(), &models, &reg, &led, 0, null, "p/session",
         .{ .class = .hard, .est = Est.fixed(1000, 100), .bar = 80 })).?;
     try std.testing.expectEqualStrings("p/good", plan.choice.model.ref); // never the sub-bar one
+}
+
+// ---------------------------------------------------------------------------
+// Service tiers
+// ---------------------------------------------------------------------------
+
+/// Two providers, one with a flex tier and one without, and a registry that
+/// knows which is which. Prices are chosen so the non-flex provider is cheaper
+/// at standard list price.
+const tier_models = [_]cat.Model{
+    .{ .ref = "rigid/mid", .provider = "rigid", .id = "mid", .in = 0.10, .out = 0.40, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
+    .{ .ref = "flex/pricier", .provider = "flex", .id = "pricier", .in = 0.15, .out = 0.60, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
+};
+const tier_buckets = [_]cat.Bucket{
+    .{ .id = "cash", .provider = "flex", .kind = .cash, .granted_usd = 100 },
+};
+
+fn tierRegistry(allocator: std.mem.Allocator, flex: bool, rigid: bool) !cat.Registry {
+    var providers: std.json.ArrayHashMap(cat.Provider) = .{};
+    try providers.map.put(allocator, "flex", .{ .flex = flex });
+    try providers.map.put(allocator, "rigid", .{ .flex = rigid });
+    return .{ .buckets = &tier_buckets, .providers = providers, .tiers = .{ .flex = 0.5 } };
+}
+
+test "a global tier multiplier cannot change the ranking" {
+    // The trap this feature exists to avoid: scaling every candidate by the same
+    // factor leaves the argmin exactly where it was, so a GLOBAL multiplier is a
+    // no-op for routing. It would only shrink the reported cost -- a saving we
+    // could not actually buy.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const models = [_]cat.Model{
+        .{ .ref = "a/cheap", .provider = "a", .id = "cheap", .in = 0.10, .out = 0.40, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
+        .{ .ref = "b/dear", .provider = "b", .id = "dear", .in = 0.20, .out = 0.80, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
+    };
+    var providers: std.json.ArrayHashMap(cat.Provider) = .{};
+    try providers.map.put(a, "a", .{ .flex = true });
+    try providers.map.put(a, "b", .{ .flex = true }); // every provider offers the tier
+    const buckets = [_]cat.Bucket{.{ .id = "cash", .provider = "a", .kind = .cash, .granted_usd = 100 }};
+    const reg = cat.Registry{ .buckets = &buckets, .providers = providers, .tiers = .{ .flex = 0.5 } };
+    const led = cat.Ledger{};
+    const est = Est.fixed(10_000, 1_500);
+    const c = Constraints{ .class = .hard, .est = est, .bar = 80 };
+
+    const s = (try pick(a, &models, &reg, &led, 0, null, c)).?;
+    const f = (try pick(a, &models, &reg, &led, 0, null, .{ .class = .hard, .est = est, .bar = 80, .tier = .flex })).?;
+    try std.testing.expectEqualStrings("a/cheap", s.model.ref);
+    try std.testing.expectEqualStrings("a/cheap", f.model.ref); // identical routing
+    try std.testing.expectApproxEqAbs(s.cost.v * 0.5, f.cost.v, 1e-12); // only the price moved
+}
+
+test "per-provider flex changes the pick, not just the price" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const reg = try tierRegistry(a, true, false);
+    const led = cat.Ledger{};
+    const est = Est.fixed(10_000, 1_500);
+
+    // Standard: the rigid provider is cheaper, so it wins and pays full list.
+    const s = (try pick(a, &tier_models, &reg, &led, 0, null, .{ .class = .hard, .est = est, .bar = 80 })).?;
+    try std.testing.expectEqualStrings("rigid/mid", s.model.ref);
+    try std.testing.expectEqual(@as(f64, 1.0), s.tier_mul);
+
+    // Flex: only the flex provider is discounted, so it overtakes its cheaper
+    // rival. Routing changed -- which is the whole point.
+    const f = (try pick(a, &tier_models, &reg, &led, 0, null, .{ .class = .hard, .est = est, .bar = 80, .tier = .flex })).?;
+    try std.testing.expectEqualStrings("flex/pricier", f.model.ref);
+    try std.testing.expectEqual(@as(f64, 0.5), f.tier_mul);
+    try std.testing.expect(f.cost.v < s.cost.v);
+}
+
+test "the flex discount only applies where the provider offers it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Nobody offers flex: the tier must then be a no-op for both cost and pick.
+    const reg = try tierRegistry(a, false, false);
+    const led = cat.Ledger{};
+    const est = Est.fixed(10_000, 1_500);
+
+    const s = (try pick(a, &tier_models, &reg, &led, 0, null, .{ .class = .hard, .est = est, .bar = 80 })).?;
+    const f = (try pick(a, &tier_models, &reg, &led, 0, null, .{ .class = .hard, .est = est, .bar = 80, .tier = .flex })).?;
+    try std.testing.expectEqualStrings(s.model.ref, f.model.ref);
+    try std.testing.expectEqual(s.cost.v, f.cost.v);
+    try std.testing.expectEqual(@as(f64, 1.0), f.tier_mul);
+}
+
+test "deferrable work drops session affinity and moves to the flex tier" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const reg = try tierRegistry(a, true, false);
+    const led = cat.Ledger{};
+    const est = Est.fixed(10_000, 1_500);
+
+    // The session sits on the rigid model, which is a perfectly good candidate
+    // for this class. Interactive work keeps it; deferrable work does not.
+    const keep = (try planTurn(a, &tier_models, &reg, &led, 0, null, "rigid/mid",
+        .{ .class = .hard, .est = est, .bar = 80 })).?;
+    try std.testing.expectEqual(TurnAction.keep, keep.action);
+
+    const moved = (try planTurn(a, &tier_models, &reg, &led, 0, null, "rigid/mid",
+        .{ .class = .hard, .est = est, .bar = 80, .tier = .flex })).?;
+    try std.testing.expectEqual(TurnAction.swap, moved.action);
+    try std.testing.expectEqual(SwapReason.deferred, moved.reason);
+    try std.testing.expectEqualStrings("flex/pricier", moved.choice.model.ref);
+}
+
+test "turnCost applies the tier multiplier to the whole turn" {
+    const m = cat.Model{ .ref = "p/m", .provider = "p", .id = "m", .in = 1.0, .out = 1.0, .cap = 80, .bucket = "cash" };
+    const est = Est.fixed(1_000_000, 0);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), turnCost(m, est, 1.0, false, 1.0), 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.5), turnCost(m, est, 1.0, false, 0.5), 1e-9);
 }
