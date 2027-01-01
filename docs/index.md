@@ -6,7 +6,7 @@ capable) for planning turns -- across OpenRouter, Bedrock, Alibaba (Qwen),
 Vertex/Gemini, Azure and Copilot.
 
 ```bash
-routerctl          # build + start the proxy + interactive shell, all in one
+routerctl          # build + start the proxy + fullscreen dashboard, all in one
 ```
 
 !!! abstract "The idea in one line"
@@ -84,8 +84,8 @@ python3 tools/queue_run.py --dry-run   # then drain it
   shadow-price solver.
 - **LiteLLM** -- the *transport*: an OpenAI-compatible endpoint that streams to the
   providers. See [LiteLLM bridge](bridge.md).
-- **`routerctl`** -- the *control plane*: one command, manages the proxy, gives you
-  a shell.
+- **`routerctl`** -- the *control plane*: one command, manages the proxy, and
+  gives you a fullscreen dashboard and shell.
 
 ## Get started
 
@@ -104,7 +104,8 @@ you> write me a haiku about caching
 ```
 
 `routerctl` builds the engine, works out the cheapest model that can do the job,
-starts the proxy in the background and drops you in a shell. Type `/help` for the
+starts the proxy in the background and opens the fullscreen dashboard. Press `s`
+for the chat shell, or choose **shell** from the command palette. Type `/help` for the
 other commands, `/quit` to leave.
 
 **Do I need an API key?** Yes, one. The first run asks which providers you have,
@@ -129,12 +130,29 @@ uv pip install "litellm[proxy]"     # or: pip install "litellm[proxy]"
 ./routerctl install
 
 # 3. go - from anywhere
-routerctl                           # build + proxy + shell
+routerctl                           # build + proxy + fullscreen dashboard
 ```
 
 No key yet? First run asks which providers you have, then opens the picker.
 
-You should see something like:
+You land in the fullscreen dashboard (or the pipe-safe board when stdout is not a
+TTY):
+
+```
++--------------------------------------------------------------------------+
+| routerctl   ~~~ live 3D Braille ribbon ~~~                proxy up       |
+|  1 Providers 6   2 Models 66   3 Budgets 8   4 Queue 10    theme Mint   |
++-----------------------------------------+--------------------------------+
+| > alibaba                    5 models   | Provider  alibaba              |
+|   funding   $90 credit - 2027-04-01     | credentials  needs key         |
+|   flex      no                          | models       5 in catalog      |
++-----------------------------------------+--------------------------------+
+| jk move   Space toggle   / find   ^P commands   t theme   q quit        |
++--------------------------------------------------------------------------+
+```
+
+Press `s` for the chat shell, or choose **shell** from the command palette
+(`Ctrl+P` or `:`). The shell greets you with the current head model and budget:
 
 ```
   routerctl  head: bedrock/openai.gpt-6.1-terra  bucket: bedrock_credit  lambda: 0
@@ -145,6 +163,30 @@ router> refactor the caching layer
 
 The first message is routed by class; `/ledger` shows the spend, `/rebalance`
 recomputes the shadow prices, `/head` shows the leader.
+
+## The interface
+
+`routerctl` ships a zero-dependency truecolor terminal UI modelled on
+[jobctl](https://docs.jobctl.systems): a gradient half-block wordmark, a live 3D
+twisted ribbon shader projected onto Braille dots, rounded split panes, a live
+inspector and a command palette. It is terminal-native -- instant startup,
+SSH-safe, no WebGL or browser runtime.
+
+- **Dashboard** (`routerctl tui`, aliases `ui`/`board`): four live tabs --
+  Providers, Models, Budgets and Queue. `Space` toggles a provider, `Enter` pins
+  a model, `u` unpins, `/` filters, `r` reloads and `Ctrl+P` opens the palette.
+- **Setup** (`routerctl setup`): the same TUI as a checkbox multi-select with the
+  provider inspector alongside.
+- **Picker** (`routerctl pick`): Auto/provider list, then a model list with price,
+  capability, bucket, prompt-cache rate and flex eligibility in the inspector.
+- **Themes**: nine themes, including light ones for daylight terminals. Press `t`
+  in any screen to cycle and persist the choice, `v` to pause ribbon motion (or
+  set `ROUTERCTL_NO_MOTION=1`). Colour respects `NO_COLOR` (when non-empty), stays
+  clean in pipes, and falls back from truecolor to 256-colour to the basic 16.
+- **Safety**: raw mode and the alternate screen are restored on normal exit,
+  `Esc`, `Ctrl-C`, `SIGTERM` and resize; `--color=never`/`--theme` still work.
+
+See the [CLI reference](cli.md#the-fullscreen-dashboard) for every keybinding.
 
 Point your editor at it with `routerctl clients`.
 
