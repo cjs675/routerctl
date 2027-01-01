@@ -134,21 +134,7 @@ pub fn main(init: std.process.Init) !void {
     } else if (std.mem.eql(u8, cmd, "ledger")) {
         cmdLedger(reg, led, now, lp, json);
     } else if (std.mem.eql(u8, cmd, "backtest")) {
-        const policies = [_]backtest.Policy{ .session, .greedy, .cascade, .head };
-        print("\nBACKTEST over {d} recorded request(s)\n", .{led.events.len});
-        print("  {s:<10} {s:>7} {s:>9} {s:>13} {s:>9}\n", .{ "policy", "turns", "switches", "cost (list)", "cached" });
-        var base: f64 = 0;
-        for (policies, 0..) |p, i| {
-            const r = try backtest.simulate(arena, mfa.models, &reg, led.events, p, reg.cache_ttl_seconds);
-            if (i == 0) base = r.cost_usd;
-            var dbuf: [24]u8 = undefined;
-            const delta: []const u8 = if (i == 0 or base == 0) "" else blk: {
-                const pct = (r.cost_usd - base) / base * 100.0;
-                break :blk std.fmt.bufPrint(&dbuf, "{s}{d:.1}%", .{ if (pct >= 0) "+" else "", pct }) catch "";
-            };
-            print("  {s:<10} {d:>7} {d:>9}   ${d:>9.4} {d:>9}  {s}\n", .{ p.toString(), r.turns, r.switches, r.cost_usd, r.cached_tokens, delta });
-        }
-        print("\n  list price, credits not modelled: routing and cache effects only\n", .{});
+        try cmdBacktest(arena, mfa, reg, led, items);
     } else if (std.mem.eql(u8, cmd, "compact")) {
         const c = try cat.compact(arena, io, cat.Paths.log, cat.Paths.snapshot, now, cat.event_window_days);
         print("compacted: folded {d} old event(s) into {d} bucket(s), kept {d} recent line(s)\n", .{ c.folded, c.buckets, c.kept });
@@ -249,11 +235,100 @@ fn hasFlag(items: []const []const u8, name: []const u8) bool {
     return false;
 }
 
+/// `--tier <name>`. An unknown name is reported rather than silently ignored.
+fn tierOf(items: []const []const u8) cat.Tier {
+    const v = flagValue(items, "--tier") orelse return .standard;
+    return cat.Tier.fromString(v) orelse {
+        warn("[router] unknown tier '{s}' - using standard (try: standard, flex, batch)\n", .{v});
+        return .standard;
+    };
+}
+
+/// Replay the recorded demand through every policy at one service tier, then show
+/// what the deferrable tiers would have bought. Everything here is measured by
+/// the same `planTurn`/`pick` the router ships, so it cannot drift from it.
+fn cmdBacktest(arena: std.mem.Allocator, mf: cat.ModelsFile, reg: cat.Registry, led: cat.Ledger, items: []const []const u8) !void {
+    const tier = tierOf(items);
+    const ttl = reg.cache_ttl_seconds;
+    const policies = [_]backtest.Policy{ .session, .greedy, .cascade, .head };
+
+    print("\nBACKTEST over {d} recorded request(s)", .{led.events.len});
+    if (tier != .standard) print("  at tier {s}", .{tier.toString()});
+    print("\n", .{});
+    print("  {s:<10} {s:>7} {s:>9} {s:>13} {s:>9}\n", .{ "policy", "turns", "switches", "cost (list)", "cached" });
+    var base: f64 = 0;
+    for (policies, 0..) |p, i| {
+        const r = try backtest.simulate(arena, mf.models, &reg, led.events, p, ttl, tier);
+        if (i == 0) base = r.cost_usd;
+        var dbuf: [24]u8 = undefined;
+        const delta: []const u8 = if (i == 0 or base == 0) "" else blk: {
+            const pct = (r.cost_usd - base) / base * 100.0;
+            break :blk std.fmt.bufPrint(&dbuf, "{s}{d:.1}%", .{ if (pct >= 0) "+" else "", pct }) catch "";
+        };
+        print("  {s:<10} {d:>7} {d:>9}   ${d:>9.4} {d:>9}  {s}\n", .{ p.toString(), r.turns, r.switches, r.cost_usd, r.cached_tokens, delta });
+    }
+
+    if (led.events.len == 0) {
+        print("\n  no recorded demand: `python3 bench/trace.py` writes a reproducible one\n", .{});
+        return;
+    }
+
+    // What the tier actually buys, and whether it is really per-provider. The
+    // session policy is the shipping one, so this compares two runs of it.
+    const std_run = try backtest.simulate(arena, mf.models, &reg, led.events, .session, ttl, .standard);
+    print("\n  tier effect (session policy, list price)\n", .{});
+    print("  {s:<10} {s:>11} {s:>9}\n", .{ "tier", "cost (list)", "delta" });
+    var flex_run: ?backtest.Result = null;
+    for ([_]cat.Tier{ .standard, .flex, .batch }) |t| {
+        const r = try backtest.simulate(arena, mf.models, &reg, led.events, .session, ttl, t);
+        if (t == .flex) flex_run = r;
+        var dbuf: [24]u8 = undefined;
+        const delta: []const u8 = if (t == .standard or std_run.cost_usd == 0) "-" else blk: {
+            const pct = (r.cost_usd - std_run.cost_usd) / std_run.cost_usd * 100.0;
+            break :blk std.fmt.bufPrint(&dbuf, "{s}{d:.1}%", .{ if (pct >= 0) "+" else "", pct }) catch "";
+        };
+        print("  {s:<10} ${d:>10.4} {s:>9}\n", .{ t.toString(), r.cost_usd, delta });
+    }
+
+    // Per provider, so it is visible that a provider with no flex tier is not
+    // discounted -- it is simply routed away from.
+    if (flex_run) |fr| {
+        print("\n  where the money goes (session policy, standard -> flex)\n", .{});
+        print("  {s:<12} {s:>11} {s:>11} {s:>9}   {s}\n", .{ "provider", "standard", "flex", "delta", "tier" });
+        for (std_run.by_provider) |sp| {
+            const fc = if (fr.spend(sp.provider)) |x| x.cost_usd else 0;
+            try printProviderDelta(sp.provider, sp.cost_usd, fc, &reg);
+        }
+        for (fr.by_provider) |fp| {
+            if (std_run.spend(fp.provider) != null) continue;
+            try printProviderDelta(fp.provider, 0, fp.cost_usd, &reg);
+        }
+    }
+
+    print("\n  list price, credits not modelled: routing and cache effects only\n", .{});
+}
+
+fn printProviderDelta(provider: []const u8, std_cost: f64, flex_cost: f64, reg: *const cat.Registry) !void {
+    var dbuf: [24]u8 = undefined;
+    const delta: []const u8 = if (std_cost == 0) "-" else blk: {
+        const pct = (flex_cost - std_cost) / std_cost * 100.0;
+        break :blk std.fmt.bufPrint(&dbuf, "{s}{d:.1}%", .{ if (pct >= 0) "+" else "", pct }) catch "";
+    };
+    print("  {s:<12} ${d:>10.4} ${d:>10.4} {s:>9}   {s}\n", .{
+        provider,
+        std_cost,
+        flex_cost,
+        delta,
+        if (reg.offersFlex(provider)) "flex" else "no flex",
+    });
+}
+
 fn cmdPick(arena: std.mem.Allocator, mf: cat.ModelsFile, reg: cat.Registry, led: cat.Ledger, isession: cat.Session, io: std.Io, now: i64, lset: ?*const cat.LambdaSet, pin: cat.Pin, items: []const []const u8, json: bool) !void {
     const task = firstPositional(items);
     var opts = decide.Options{
         .auto = hasFlag(items, "--auto"),
         .fresh = hasFlag(items, "--fresh"),
+        .tier = tierOf(items),
     };
     if (flagValue(items, "--est-in")) |v| {
         if (std.fmt.parseFloat(f64, v)) |n| {
@@ -421,6 +496,7 @@ fn printHelp() void {
         \\  head              cheapest model clearing the HEAD capability bar
         \\  pick "<task>"     classify the task, then pick the cheapest capable model
         \\                    flags: --est-in N  --est-out N  --auto  --fresh
+        \\                           --tier standard|flex|batch
         \\  session           show the active model (session affinity)
         \\  newsession        forget the session (next pick starts fresh)
         \\  profile           show which providers are in use
@@ -429,6 +505,7 @@ fn printHelp() void {
         \\  rebalance         solve the LP dual over recent demand -> shadow prices
         \\  compact           fold old log events into the snapshot (keeps reads small)
         \\  backtest          replay the log under each policy and compare the cost
+        \\                    flags: --tier standard|flex|batch
         \\  serve             run a daemon on --socket (.run/router.sock) for the hook
         \\  pin <ref>         force one model (overrides cost routing until unpin)
         \\  unpin             clear the pin, back to automatic routing
