@@ -45,9 +45,10 @@ fn cascadeCost(
     est: policy.Est,
     warm_ref: []const u8,
     now: i64,
+    tier: cat.Tier,
 ) !f64 {
     const bar = policy.barFor(class, reg);
-    const c = policy.Constraints{ .class = class, .est = est, .bar = bar, .require_fit = true };
+    const c = policy.Constraints{ .class = class, .est = est, .bar = bar, .require_fit = true, .tier = tier };
     const ranked = try policy.ranked(allocator, models, reg, &cat.Ledger{}, now, null, c);
 
     var expected: f64 = 0;
@@ -55,21 +56,57 @@ fn cascadeCost(
     for (ranked) |ch| {
         if (reach < 0.01) break;
         const warm = warm_ref.len > 0 and std.mem.eql(u8, ch.model.ref, warm_ref);
-        expected += reach * policy.turnCost(ch.model.*, est, 1.0, warm);
+        expected += reach * policy.turnCost(ch.model.*, est, 1.0, warm, ch.tier_mul);
         reach *= 1.0 - successProb(ch.model.cap, bar);
     }
     // the strongest candidate always succeeds, so this is where escalation ends
     return expected;
 }
 
+/// Spend attributed to one provider, so the tier effect can be read per provider
+/// rather than only in total.
+pub const ProviderSpend = struct {
+    provider: []const u8,
+    cost_usd: f64 = 0,
+    turns: usize = 0,
+    flex: bool = false,
+};
+
 pub const Result = struct {
     policy: Policy,
+    tier: cat.Tier = .standard,
     turns: usize,
     switches: usize,
     cost_usd: f64,
     cached_tokens: u64,
     input_tokens: u64,
+    by_provider: []const ProviderSpend = &.{},
+
+    /// Cost attributed to `provider`.
+    pub fn spend(self: *const Result, provider: []const u8) ?ProviderSpend {
+        for (self.by_provider) |p| {
+            if (std.mem.eql(u8, p.provider, provider)) return p;
+        }
+        return null;
+    }
 };
+
+fn addSpend(
+    allocator: std.mem.Allocator,
+    list: *std.ArrayList(ProviderSpend),
+    provider: []const u8,
+    cost: f64,
+    flex: bool,
+) !void {
+    for (list.items) |*p| {
+        if (std.mem.eql(u8, p.provider, provider)) {
+            p.cost_usd += cost;
+            p.turns += 1;
+            return;
+        }
+    }
+    try list.append(allocator, .{ .provider = provider, .cost_usd = cost, .turns = 1, .flex = flex });
+}
 
 fn estFor(e: cat.Event) policy.Est {
     return .{
@@ -80,7 +117,8 @@ fn estFor(e: cat.Event) policy.Est {
 
 /// Replay `events` under one policy. `ttl` is the cache lifetime; a model is only
 /// credited with a cache read when the same model served the previous turn and
-/// the gap between them was inside the TTL.
+/// the gap between them was inside the TTL. `tier` selects the service tier the
+/// demand is priced at, so a deferrable run can be compared with an interactive one.
 pub fn simulate(
     allocator: std.mem.Allocator,
     models: []const cat.Model,
@@ -88,9 +126,11 @@ pub fn simulate(
     events: []const cat.Event,
     p: Policy,
     ttl: i64,
+    tier: cat.Tier,
 ) !Result {
     const led = cat.Ledger{};
-    var res = Result{ .policy = p, .turns = 0, .switches = 0, .cost_usd = 0, .cached_tokens = 0, .input_tokens = 0 };
+    var res = Result{ .policy = p, .tier = tier, .turns = 0, .switches = 0, .cost_usd = 0, .cached_tokens = 0, .input_tokens = 0 };
+    var spend = std.ArrayList(ProviderSpend).empty;
 
     var current: []const u8 = "";
     var prev_ts: i64 = 0;
@@ -110,6 +150,7 @@ pub fn simulate(
             .bar = bar,
             .require_fit = p != .head,
             .idle_seconds = if (prev_ts > 0) e.ts - prev_ts else null,
+            .tier = tier,
         };
 
         const chosen: ?policy.Choice = switch (p) {
@@ -125,7 +166,7 @@ pub fn simulate(
         };
 
         if (p == .cascade) {
-            const cost = try cascadeCost(allocator, models, reg, class, est, current, e.ts);
+            const cost = try cascadeCost(allocator, models, reg, class, est, current, e.ts, tier);
             if (cost == 0) continue;
             res.cost_usd += cost;
             res.input_tokens += e.in_tok;
@@ -134,6 +175,7 @@ pub fn simulate(
                 const same_c = current.len > 0 and std.mem.eql(u8, f.model.ref, current);
                 if (same_c) res.cached_tokens += e.in_tok;
                 if (current.len > 0 and !same_c) res.switches += 1;
+                try addSpend(allocator, &spend, f.model.provider, cost, reg.offersFlex(f.model.provider));
                 current = f.model.ref;
             }
             prev_ts = e.ts;
@@ -146,16 +188,19 @@ pub fn simulate(
 
         const same = current.len > 0 and std.mem.eql(u8, ch.model.ref, current);
         const warm = same and (prev_ts == 0 or (e.ts - prev_ts) <= ttl);
-        res.cost_usd += policy.turnCost(ch.model.*, est, 1.0, warm);
+        const turn = policy.turnCost(ch.model.*, est, 1.0, warm, ch.tier_mul);
+        res.cost_usd += turn;
         res.input_tokens += e.in_tok;
         if (warm) res.cached_tokens += e.in_tok;
 
         if (current.len > 0 and !same) res.switches += 1;
+        try addSpend(allocator, &spend, ch.model.provider, turn, reg.offersFlex(ch.model.provider));
         current = ch.model.ref;
         prev_ts = e.ts;
         res.turns += 1;
     }
 
+    res.by_provider = spend.items;
     return res;
 }
 
@@ -177,9 +222,9 @@ test "a cascade sits between cheap-only and always-frontier" {
         e.* = .{ .ts = @intCast(i * 10), .bucket = "cash", .model = "p/cheap", .class = "code", .in_tok = 20_000, .out_tok = 500 };
     }
 
-    const g = try simulate(a, &models, &reg, &events, .greedy, 300); // cheap only
-    const cas = try simulate(a, &models, &reg, &events, .cascade, 300);
-    const h = try simulate(a, &models, &reg, &events, .head, 300); // frontier only
+    const g = try simulate(a, &models, &reg, &events, .greedy, 300, .standard); // cheap only
+    const cas = try simulate(a, &models, &reg, &events, .cascade, 300, .standard);
+    const h = try simulate(a, &models, &reg, &events, .head, 300, .standard); // frontier only
 
     // Escalation costs more than never failing, and less than always going big.
     try std.testing.expect(cas.cost_usd > g.cost_usd);
@@ -209,8 +254,8 @@ test "greedy never costs more than head on the same demand" {
         e.* = .{ .ts = @intCast(i * 10), .bucket = "cash", .model = "p/cheap", .class = "code", .in_tok = 20_000, .out_tok = 500 };
     }
 
-    const g = try simulate(a, &models, &reg, &events, .greedy, 300);
-    const h = try simulate(a, &models, &reg, &events, .head, 300);
+    const g = try simulate(a, &models, &reg, &events, .greedy, 300, .standard);
+    const h = try simulate(a, &models, &reg, &events, .head, 300, .standard);
     try std.testing.expectEqual(@as(usize, 5), g.turns);
     try std.testing.expect(h.cost_usd > g.cost_usd); // head is the dear model
     try std.testing.expectEqual(@as(usize, 0), g.switches); // greedy never moves here
@@ -233,7 +278,60 @@ test "a warm cache is credited only inside the TTL" {
         .{ .ts = 10, .bucket = "cash", .model = "p/only", .class = "code", .in_tok = 10_000, .out_tok = 100 },
         .{ .ts = 610, .bucket = "cash", .model = "p/only", .class = "code", .in_tok = 10_000, .out_tok = 100 },
     };
-    const r = try simulate(a, &models, &reg, &events, .session, 300);
+    const r = try simulate(a, &models, &reg, &events, .session, 300, .standard);
     // Only the second turn is inside the TTL; the first is cold, the third too.
     try std.testing.expectEqual(@as(u64, 10_000), r.cached_tokens);
+}
+
+test "a deferrable tier re-routes to the provider that offers it, and only that one" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // The flex provider is dearer at list price, so it only wins once its tier
+    // discount is applied: at standard the rigid one is genuinely cheaper.
+    const models = [_]cat.Model{
+        .{ .ref = "rigid/mid", .provider = "rigid", .id = "mid", .in = 0.10, .out = 0.40, .cap = 80, .classes = &.{ "code", "hard" }, .bucket = "rigid_cash" },
+        .{ .ref = "flex/mid", .provider = "flex", .id = "mid", .in = 0.16, .out = 0.64, .cap = 80, .classes = &.{ "code", "hard" }, .bucket = "flex_cash" },
+    };
+    const buckets = [_]cat.Bucket{
+        .{ .id = "rigid_cash", .provider = "rigid", .kind = .cash, .granted_usd = 10_000 },
+        .{ .id = "flex_cash", .provider = "flex", .kind = .cash, .granted_usd = 10_000 },
+    };
+    var providers: std.json.ArrayHashMap(cat.Provider) = .{};
+    try providers.map.put(a, "flex", .{ .flex = true });
+    try providers.map.put(a, "rigid", .{ .flex = false });
+    const reg = cat.Registry{ .buckets = &buckets, .providers = providers, .tiers = .{ .flex = 0.5 } };
+
+    var events: [4]cat.Event = undefined;
+    for (&events, 0..) |*e, i| {
+        e.* = .{ .ts = @intCast(i * 10), .bucket = "rigid_cash", .model = "rigid/mid", .class = "hard", .in_tok = 20_000, .out_tok = 500 };
+    }
+
+    // Standard: the rigid provider is cheaper, so it takes every turn and the
+    // flex provider never appears at all.
+    const s = try simulate(a, &models, &reg, &events, .session, 300, .standard);
+    try std.testing.expectEqual(@as(usize, 4), s.turns);
+    try std.testing.expect(s.spend("rigid").?.cost_usd > 0);
+    try std.testing.expect(s.spend("flex") == null);
+
+    // Flex: the flex provider halves and wins every turn, and the rigid provider
+    // -- which offers no tier -- is not discounted, it is simply routed away from.
+    const f = try simulate(a, &models, &reg, &events, .session, 300, .flex);
+    try std.testing.expect(f.spend("flex").?.cost_usd > 0);
+    try std.testing.expect(f.spend("flex").?.flex);
+    try std.testing.expect(f.spend("rigid") == null);
+    try std.testing.expect(f.cost_usd < s.cost_usd);
+    try std.testing.expectApproxEqAbs(s.cost_usd * 0.8, f.cost_usd, 1e-12);
+    try std.testing.expect(!reg.offersFlex("rigid"));
+    try std.testing.expect(reg.offersFlex("flex"));
+
+    // With no provider offering the tier, the tier must be a pure no-op.
+    var none: std.json.ArrayHashMap(cat.Provider) = .{};
+    try none.map.put(a, "flex", .{ .flex = false });
+    try none.map.put(a, "rigid", .{ .flex = false });
+    const reg_none = cat.Registry{ .buckets = &buckets, .providers = none, .tiers = .{ .flex = 0.5 } };
+    const n = try simulate(a, &models, &reg_none, &events, .session, 300, .flex);
+    try std.testing.expectEqual(s.cost_usd, n.cost_usd);
+    try std.testing.expectEqual(s.switches, n.switches);
 }
