@@ -64,11 +64,24 @@ pub fn main(init: std.process.Init) !void {
     const now = policy.nowSec(io);
     const lset = cat.readJsonOr(cat.LambdaSet, arena, io, cat.Paths.lambdas, .{});
     const lp: ?*const cat.LambdaSet = if (lset.entries.len > 0) &lset else null;
+    const pin = cat.readJsonOr(cat.Pin, arena, io, cat.Paths.pin, .{});
 
     if (std.mem.eql(u8, cmd, "head")) {
         try cmdHead(arena, mf, reg, led, now, lp, json);
     } else if (std.mem.eql(u8, cmd, "pick")) {
-        try cmdPick(arena, mf, reg, led, now, lp, items, json);
+        try cmdPick(arena, mf, reg, led, now, lp, pin, items, json);
+    } else if (std.mem.eql(u8, cmd, "pin")) {
+        const ref = firstPositional(items);
+        if (ref.len == 0) {
+            print("usage: router pin <provider>/<model>   (see: router pool)\n", .{});
+        } else {
+            const provider = if (std.mem.indexOf(u8, ref, "/")) |i| ref[0..i] else "";
+            try cat.writeJson(arena, io, cat.Paths.pin, cat.Pin{ .ref = ref, .provider = provider, .set_at = now });
+            print("pinned {s} - routing will use it until: router unpin\n", .{ref});
+        }
+    } else if (std.mem.eql(u8, cmd, "unpin")) {
+        try cat.writeJson(arena, io, cat.Paths.pin, cat.Pin{});
+        print("pin cleared - back to automatic routing\n", .{});
     } else if (std.mem.eql(u8, cmd, "pool")) {
         try cmdPool(arena, mf, reg, led, now, lp, json);
     } else if (std.mem.eql(u8, cmd, "ledger")) {
@@ -100,9 +113,10 @@ const PickJson = struct {
     price_known: bool,
     warn_level: u8,
     warn_pct: ?f64,
+    pinned: bool = false,
 };
 
-fn emitPick(arena: std.mem.Allocator, command: []const u8, class: core.TaskClass, ch: policy.Choice, reg: *const cat.Registry, led: *const cat.Ledger, now: i64, json: bool) !void {
+fn emitPick(arena: std.mem.Allocator, command: []const u8, class: core.TaskClass, ch: policy.Choice, reg: *const cat.Registry, led: *const cat.Ledger, now: i64, pinned: bool, json: bool) !void {
     const pct = policy.utilization(reg, led, ch.bucket, now);
     const lvl = if (pct) |p| policy.warnLevel(reg, p) else 0;
     if (json) {
@@ -121,13 +135,14 @@ fn emitPick(arena: std.mem.Allocator, command: []const u8, class: core.TaskClass
             .price_known = ch.model.price_known,
             .warn_level = lvl,
             .warn_pct = pct,
+            .pinned = pinned,
         };
         const s = try std.json.Stringify.valueAlloc(arena, obj, .{});
         out(s);
         out("\n");
         return;
     }
-    print("  model       {s}\n", .{ch.model.ref});
+    print("  model       {s}{s}\n", .{ ch.model.ref, if (pinned) "   [pinned]" else "" });
     print("  bucket      {s}  ({s})\n", .{ ch.bucket.id, @tagName(ch.bucket.kind) });
     print("  capability  {d}  (bar {d})\n", .{ ch.model.cap, ch.bar });
     print("  lambda      {d:.3}\n", .{ch.lambda});
@@ -140,13 +155,35 @@ fn emitPick(arena: std.mem.Allocator, command: []const u8, class: core.TaskClass
     }
 }
 
+/// If the user pinned a model and it is still viable, use it. Otherwise null
+/// so we fall back to cost-based routing (the pin's bucket may be exhausted).
+fn resolvePin(pin: cat.Pin, mf: cat.ModelsFile, reg: *const cat.Registry, led: *const cat.Ledger, now: i64, est: policy.Est) ?policy.Choice {
+    if (pin.ref.len == 0) return null;
+    for (mf.models) |*m| {
+        if (!std.mem.eql(u8, m.ref, pin.ref)) continue;
+        const b = reg.bucket(m.bucket) orelse return null;
+        const st = led.state(m.bucket);
+        if (!policy.viable(b, st)) return null;
+        const lam = policy.lambdaOf(b, st, now, reg.lambda_overrides, null);
+        return .{
+            .model = m,
+            .bucket = b,
+            .lambda = lam,
+            .cost = policy.effectiveCost(m.*, lam, est),
+            .cash = policy.cashCost(m.*, est),
+            .bar = 0,
+        };
+    }
+    return null;
+}
+
 fn cmdHead(arena: std.mem.Allocator, mf: cat.ModelsFile, reg: cat.Registry, led: cat.Ledger, now: i64, lset: ?*const cat.LambdaSet, json: bool) !void {
     const est = policy.Est.fixed(8000, 1500);
     const c = policy.Constraints{ .class = .code, .est = est, .bar = reg.head_bar, .require_fit = false };
     const ch = try policy.pick(arena, mf.models, &reg, &led, now, lset, c);
     if (ch) |choice| {
         if (!json) print("\nHEAD (most capable, cheapest of the capable)\n", .{});
-        try emitPick(arena, "head", .code, choice, &reg, &led, now, json);
+        try emitPick(arena, "head", .code, choice, &reg, &led, now, false, json);
     } else {
         print("no viable head model (all over budget or below bar)\n", .{});
     }
@@ -159,17 +196,35 @@ fn firstPositional(items: []const []const u8) []const u8 {
     return "";
 }
 
-fn cmdPick(arena: std.mem.Allocator, mf: cat.ModelsFile, reg: cat.Registry, led: cat.Ledger, now: i64, lset: ?*const cat.LambdaSet, items: []const []const u8, json: bool) !void {
+fn hasFlag(items: []const []const u8, name: []const u8) bool {
+    for (items) |it| {
+        if (std.mem.eql(u8, it, name)) return true;
+    }
+    return false;
+}
+
+fn cmdPick(arena: std.mem.Allocator, mf: cat.ModelsFile, reg: cat.Registry, led: cat.Ledger, now: i64, lset: ?*const cat.LambdaSet, pin: cat.Pin, items: []const []const u8, json: bool) !void {
     const task = firstPositional(items);
     const class = core.classify(task);
     var est = policy.Est.forPrompt(task);
     if (flagValue(items, "--est-in")) |v| est.in_tokens = std.fmt.parseFloat(f64, v) catch est.in_tokens;
     if (flagValue(items, "--est-out")) |v| est.out_tokens = std.fmt.parseFloat(f64, v) catch est.out_tokens;
     const c = policy.Constraints{ .class = class, .est = est, .bar = policy.barFor(class, &reg), .require_fit = true };
-    const ch = try policy.pick(arena, mf.models, &reg, &led, now, lset, c);
+
+    // An explicit pin wins, unless --auto is given; it is ignored once exhausted.
+    var pinned = false;
+    var ch: ?policy.Choice = null;
+    if (!hasFlag(items, "--auto")) {
+        if (resolvePin(pin, mf, &reg, &led, now, est)) |choice| {
+            ch = choice;
+            pinned = true;
+        }
+    }
+    if (ch == null) ch = try policy.pick(arena, mf.models, &reg, &led, now, lset, c);
+
     if (ch) |choice| {
         if (!json) print("\nTASK [{s}] \"{s}\"\n", .{ class.toString(), task });
-        try emitPick(arena, "pick", class, choice, &reg, &led, now, json);
+        try emitPick(arena, "pick", class, choice, &reg, &led, now, pinned, json);
     } else {
         print("no model clears the bar for [{s}]\n", .{class.toString()});
     }
@@ -325,6 +380,8 @@ fn printHelp() void {
         \\  pool              best 3 models per task class (+ head)
         \\  ledger            budget buckets, spend, shadow price, warnings
         \\  rebalance         solve the LP dual over recent demand -> shadow prices
+        \\  pin <ref>         force one model (overrides cost routing until unpin)
+        \\  unpin             clear the pin, back to automatic routing
         \\  record            --bucket B --model M --class C --in N --out N [--cost USD]
         \\  observe           --model M --remaining R --limit L [--reset EPOCH]
         \\  --version, -v     version
