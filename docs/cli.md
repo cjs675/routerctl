@@ -144,7 +144,7 @@ router session                  # show the active model (session affinity)
 router newsession               # forget the session; next pick starts fresh
 router pin <provider>/<model>   # force one model (overrides cost routing)
 router unpin                    # clear the pin, back to automatic routing
-router record  --bucket B --model M --class C --in N --out N [--cost USD]
+router record  --bucket B --model M --class C --in N --out N [--cost USD] [--cached N]
 router observe --model M --remaining R --limit L [--reset EPOCH]
 router --version | --help
 ```
@@ -185,6 +185,7 @@ BUDGET LEDGER
   bedrock_spend      cash            (unmetered)                lam 1.00 [dual]
   gemini_credit      prepaid_credit  spent $0.0000/80.00  left $80.0000  lam 0.00 [dual] [0%]
   copilot_quota      subscription    (unmetered)                lam 0.00 [dual]
+  cache: 9000 of 20000 input tokens served from cache (45.0%)
   events: 17
 ```
 
