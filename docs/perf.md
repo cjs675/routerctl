@@ -153,7 +153,22 @@ BACKTEST over 10 recorded request(s)
 ```
 
 Scope: list price, credits not modelled, so it isolates routing and cache effects.
-The obvious next policy to add is a cascade (cheap first, escalate on failure).
+
+The `cascade` policy (cheap first, escalate on failure) is included, and it is
+**instructive that it loses**:
+
+```
+  session         10         2   $   0.0455    280000
+  greedy          10         2   $   0.0455    280000   +0.0%
+  cascade         10         2   $   0.0942    280000   +107.3%
+  head            10         0   $   0.4405    320000   +868.8%
+```
+
+Escalating costs more than picking once, because a model that only just clears the
+bar fails often enough that the retry - an order of magnitude dearer - dominates.
+Cascades pay when the cheap tier's success rate is high; here it is not. The
+success model is a single function (`successProb`) so this conclusion is only ever
+as good as that assumption, which is the honest caveat.
 
 ### 8. Measure capability instead of curating it
 
