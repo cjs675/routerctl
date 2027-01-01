@@ -59,6 +59,36 @@ you -- and it is computed, not guessed. See [Design](design.md) for the derivati
 - **`routerctl`** -- the *control plane*: one command, manages the proxy, gives you
   a shell.
 
+## Get started
+
+Three commands. That is the whole thing.
+
+```bash
+uv pip install "litellm[proxy]"     # 1. the transport that talks to providers
+./routerctl install                 # 2. put `routerctl` on your PATH (once)
+routerctl                           # 3. go
+```
+
+Then just talk to it:
+
+```
+you> write me a haiku about caching
+```
+
+`routerctl` builds the engine, works out the cheapest model that can do the job,
+starts the proxy in the background and drops you in a shell. Type `/help` for the
+other commands, `/quit` to leave.
+
+**Do I need an API key?** Yes, one. The first run asks which providers you have,
+then asks for the key and saves it. Pick whichever one you have.
+
+**Something not working?** Run `routerctl doctor`. It checks everything in order
+and tells you the one thing that is missing.
+
+**What does it cost?** Nothing until you send a message. `routerctl ledger` shows
+what has been spent and when each credit expires. `routerctl down` stops
+everything.
+
 ## Quickstart
 
 ```bash
