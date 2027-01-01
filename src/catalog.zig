@@ -70,6 +70,10 @@ pub const Model = struct {
     price_known: bool = true,
     free: bool = false,
     source: []const u8 = "",
+    /// Fraction of the input price paid for tokens already in the provider's
+    /// prompt cache. 1.0 means the provider does not cache (or we have no
+    /// figure), so cache-aware routing has nothing to weigh.
+    cache_read: f64 = 1.0,
 };
 
 pub const ModelsFile = struct {
@@ -160,6 +164,8 @@ pub const Event = struct {
     in_tok: u64 = 0,
     out_tok: u64 = 0,
     cost: f64 = 0,
+    /// Input tokens the provider billed as a cache read, when it reports them.
+    cached_tok: u64 = 0,
 };
 
 pub const ArchivedSpend = struct {
@@ -249,6 +255,7 @@ pub const LogRecord = struct {
     remaining: ?u64 = null,
     limit: ?u64 = null,
     reset_at: i64 = 0,
+    cached_tok: u64 = 0,
 };
 
 fn exists(io: std.Io, path: []const u8) bool {
@@ -343,6 +350,7 @@ pub fn loadLog(allocator: std.mem.Allocator, io: std.Io, log_path: []const u8, l
                 try events.append(allocator, .{
                     .ts = r.ts, .bucket = r.bucket, .model = r.model, .class = r.class,
                     .in_tok = r.in_tok, .out_tok = r.out_tok, .cost = r.cost,
+                    .cached_tok = r.cached_tok,
                 });
             }
         } else if (std.mem.eql(u8, r.t, "o")) {
