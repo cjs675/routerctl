@@ -189,6 +189,11 @@ BUDGET LEDGER
 `[dual]` means these are computed LP-dual prices; `[heur]` means the analytic
 fallback (no `router rebalance` has run, or it is stale).
 
+`record` and `observe` append to an **append-only log** (`data/log.ndjson`); the
+ledger view above is folded from it on read. That makes writes O(1) and means
+concurrent writers cannot lose each other's records. A pre-existing
+`data/ledger.json` is migrated into the log automatically, once.
+
 ## Catalog maintenance
 
 ```bash
