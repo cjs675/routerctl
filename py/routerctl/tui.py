@@ -274,16 +274,16 @@ class TabSpec:
 
 def _colors(theme) -> dict[str, RGB]:
     return {
-        "bg": motion.role_rgb(theme, "bg", (18, 24, 35)),
-        "fg": motion.role_rgb(theme, "fg", (226, 232, 240)),
-        "muted": motion.role_rgb(theme, "muted", (140, 155, 180)),
-        "border": motion.role_rgb(theme, "border", (61, 76, 96)),
-        "sel": motion.role_rgb(theme, "selection", (35, 56, 72)),
-        "accent": motion.role_rgb(theme, "accent", (103, 232, 195)),
-        "info": motion.role_rgb(theme, "info", (138, 203, 255)),
-        "ok": motion.role_rgb(theme, "ok", (103, 232, 195)),
-        "warning": motion.role_rgb(theme, "warning", (255, 213, 128)),
-        "error": motion.role_rgb(theme, "error", (255, 135, 135)),
+        "bg": motion.role_rgb(theme, "bg", (20, 24, 22)),
+        "fg": motion.role_rgb(theme, "fg", (233, 228, 216)),
+        "muted": motion.role_rgb(theme, "muted", (154, 156, 144)),
+        "border": motion.role_rgb(theme, "border", (57, 65, 59)),
+        "sel": motion.role_rgb(theme, "selection", (34, 41, 36)),
+        "accent": motion.role_rgb(theme, "accent", (201, 154, 118)),
+        "info": motion.role_rgb(theme, "info", (147, 167, 176)),
+        "ok": motion.role_rgb(theme, "ok", (154, 174, 151)),
+        "warning": motion.role_rgb(theme, "warning", (205, 174, 120)),
+        "error": motion.role_rgb(theme, "error", (201, 134, 124)),
     }
 
 
@@ -328,7 +328,7 @@ def _draw_header(
     if h < 14 or w < 72:
         # Compact two-row header for narrow or short terminals.
         chip = " routerctl " if w >= 34 else " rctl "
-        cv.text(1, 0, chip, fg=c["bg"], bg=c["accent"], bold=True)
+        cv.text(1, 0, chip, fg=c["accent"], bg=c["sel"], bold=True)
         chip_end = 1 + len(chip)
         avail = w - 2 - (chip_end + 3)
         label = status_top
@@ -377,7 +377,7 @@ def _draw_tabs(cv: Canvas, y: int, c: dict[str, RGB], tabs: list[TabSpec], activ
         extra = f" {tab.badge}" if tab.badge else ""
         label = f" {i + 1} {tab.name}{extra} "
         if i == active_tab:
-            cv.text(x, y, label, fg=c["bg"], bg=c["accent"], bold=True)
+            cv.text(x, y, label, fg=c["accent"], bg=c["sel"], bold=True)
         else:
             cv.text(x, y, label, fg=c["muted"])
         x += len(label) + 1
@@ -506,7 +506,7 @@ def _draw_list_pane(
             tx += 2
             max_title -= 2
 
-        title_fg = c["accent"] if sel else (c["muted"] if it.dim else c["fg"])
+        title_fg = c["fg"] if sel else (c["muted"] if it.dim else c["fg"])
         written = cv.text(tx, ry, it.title, fg=title_fg, bg=row_bg, bold=sel or (not it.dim and it.checked is True), dim=it.dim and not sel, max_w=max(4, max_title))
         bx = tx + written + 2
         if it.badge and bx + len(it.badge) + 2 < inner_x + inner_w - len(right_str) - 2:
@@ -570,13 +570,13 @@ def _draw_palette_overlay(cv: Canvas, c: dict[str, RGB], query: str, commands: l
     px = (cv.w - pw) // 2
     py = max(2, (cv.h - ph) // 3)
     cv.fill(px, py, pw, ph, bg=c["bg"])
-    cv.box(px, py, pw, ph, title="Commands", badge=str(len(commands)), border_fg=c["accent"], title_fg=c["fg"], badge_fg=c["muted"])
+    cv.box(px, py, pw, ph, title="Commands", badge=str(len(commands)), border_fg=c["border"], title_fg=c["fg"], badge_fg=c["muted"])
     cv.text(px + 2, py + 1, f"> {query}", fg=c["accent"], bold=True, max_w=pw - 5)
     if 2 + len(query) + 4 < pw:
         cv.put(px + 4 + len(query), py + 1, SEL_BAR, fg=c["accent"], bold=True)
-    cv.put(px, py + 2, "\u251c", fg=c["accent"])
+    cv.put(px, py + 2, "\u251c", fg=c["border"])
     cv.hline(px + 1, py + 2, pw - 2, fg=c["border"])
-    cv.put(px + pw - 1, py + 2, "\u2524", fg=c["accent"])
+    cv.put(px + pw - 1, py + 2, "\u2524", fg=c["border"])
     max_rows = ph - 5
     if not commands:
         cv.text(px + 3, py + 3, "no matching commands", fg=c["muted"], dim=True, max_w=pw - 5)
@@ -586,7 +586,7 @@ def _draw_palette_overlay(cv: Canvas, c: dict[str, RGB], query: str, commands: l
         if is_sel:
             cv.fill(px + 1, ry, pw - 2, 1, bg=c["sel"])
             cv.put(px + 1, ry, SEL_BAR, fg=c["accent"], bg=c["sel"], bold=True)
-        cv.text(px + 3, ry, name, fg=c["accent"] if is_sel else c["fg"], bg=c["sel"] if is_sel else None, bold=is_sel, max_w=18)
+        cv.text(px + 3, ry, name, fg=c["fg"], bg=c["sel"] if is_sel else None, bold=is_sel, max_w=18)
         cv.text(px + 22, ry, desc, fg=c["fg"] if is_sel else c["muted"], bg=c["sel"] if is_sel else None, max_w=pw - 24)
     cv.text(px + 2, py + ph - 2, "Enter run   Esc cancel   type to filter", fg=c["muted"], dim=True, max_w=pw - 4)
 
