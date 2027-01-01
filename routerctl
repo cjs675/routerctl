@@ -13,7 +13,8 @@ routerctl - one command to run the whole thing.
   routerctl status         is the proxy up?
   routerctl down           stop the proxy
   routerctl docs           serve the docs site locally
-  routerctl <cmd> ...      passthrough to the router binary (head/pool/ledger/...)
+  routerctl <cmd> ...      passthrough to the router binary
+                           (head/pool/ledger/rebalance/backtest/queue/pin/...)
 
 The proxy is managed here: no second terminal. It is stopped on exit unless you
 pass --keep-alive.
@@ -1153,7 +1154,10 @@ def cmd_doctor() -> int:
 
 # -------------------------------------------------------------------------- main
 
-PASSTHROUGH = {"head", "pool", "ledger", "rebalance", "record", "observe", "pin", "unpin"}
+PASSTHROUGH = {
+    "head", "pool", "ledger", "rebalance", "backtest", "queue",
+    "record", "observe", "pin", "unpin", "profile", "session", "newsession",
+}
 
 
 def any_provider_ready() -> bool:
