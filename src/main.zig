@@ -134,7 +134,7 @@ pub fn main(init: std.process.Init) !void {
     } else if (std.mem.eql(u8, cmd, "ledger")) {
         cmdLedger(reg, led, now, lp, json);
     } else if (std.mem.eql(u8, cmd, "backtest")) {
-        const policies = [_]backtest.Policy{ .session, .greedy, .head };
+        const policies = [_]backtest.Policy{ .session, .greedy, .cascade, .head };
         print("\nBACKTEST over {d} recorded request(s)\n", .{led.events.len});
         print("  {s:<10} {s:>7} {s:>9} {s:>13} {s:>9}\n", .{ "policy", "turns", "switches", "cost (list)", "cached" });
         var base: f64 = 0;
