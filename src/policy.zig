@@ -257,6 +257,9 @@ pub const SwapReason = enum {
     unavailable,
     cache_cold,
     cache_value,
+    /// The session model is healthy, but a rival is simply cheaper and there is
+    /// no warm cache worth protecting. No loyalty.
+    cheaper,
     deferred,
 
     pub fn toString(self: SwapReason) []const u8 {
@@ -282,9 +285,14 @@ pub const TurnPlan = struct {
     prev_ref: []const u8,
 };
 
-/// Decide this turn's model. Keeps the current model while it is healthy, so we
-/// do not churn models mid-conversation, and swaps to the best alternative only
-/// when the current model is about to exhaust its budget.
+/// Decide this turn's model.
+///
+/// The default is the cheapest candidate: there is no loyalty to the session
+/// model. Staying is right only when it is genuinely cheaper, which happens when
+/// the prefix is already warm at the provider (a cache read is cheaper than
+/// re-prefilling) or when the session model is simply the cheapest option anyway.
+/// So the router does not churn for its own sake, but it will move the moment a
+/// rival is cheaper -- including when a credit it is sitting on starts to drain.
 pub fn planTurn(
     allocator: std.mem.Allocator,
     models: []const cat.Model,
@@ -332,27 +340,35 @@ pub fn planTurn(
             const pct = utilization(reg, ledger, ch.bucket, now);
             const healthy = if (pct) |p| p < drain_pct else true;
             if (healthy) {
-                // Cache-aware: a warm prefix is worth something, but not an
-                // unlimited amount. If a cold alternative is cheaper even after
-                // paying to re-prefill it, move.
-                if (ch.model.cache_read < 1.0) {
-                    const warm_cost = turnCost(ch.model.*, c.est, ch.lambda, true, ch.tier_mul);
-                    for (r) |alt| {
-                        if (std.mem.eql(u8, alt.model.ref, session_ref)) continue;
-                        const cold_cost = turnCost(alt.model.*, c.est, alt.lambda, false, alt.tier_mul);
-                        if (cold_cost < warm_cost) {
-                            const apct = utilization(reg, ledger, alt.bucket, now);
-                            return TurnPlan{
-                                .action = .swap,
-                                .reason = .cache_value,
-                                .choice = alt,
-                                .utilization_pct = apct,
-                                .warn_level = if (apct) |p| warnLevel(reg, p) else 0,
-                                .prev_ref = session_ref,
-                            };
-                        }
-                        break; // ranked is cheapest-first: only the best rival matters
+                // No loyalty. Staying is right only when it is actually cheaper,
+                // so compare the session model's next turn (prefix billed at the
+                // provider's cached rate) against the best rival (which must
+                // re-prefill the whole prompt). If the rival wins, move.
+                //
+                // For a model that does not cache, both sides are full price, so
+                // this is a plain price comparison and the cheapest candidate
+                // simply wins. A warm cache is worth something, but not an
+                // unlimited amount -- and a credit that has started to drain
+                // (lambda rising) is no longer free, which is exactly when
+                // holding on out of habit costs real money.
+                const warm_cost = turnCost(ch.model.*, c.est, ch.lambda, true, ch.tier_mul);
+                for (r) |alt| {
+                    if (std.mem.eql(u8, alt.model.ref, session_ref)) continue;
+                    const cold_cost = turnCost(alt.model.*, c.est, alt.lambda, false, alt.tier_mul);
+                    if (cold_cost < warm_cost) {
+                        const apct = utilization(reg, ledger, alt.bucket, now);
+                        return TurnPlan{
+                            .action = .swap,
+                            // cache_value when a warm cache is what we give up;
+                            // cheaper when there was nothing to give up.
+                            .reason = if (ch.model.cache_read < 1.0) SwapReason.cache_value else SwapReason.cheaper,
+                            .choice = alt,
+                            .utilization_pct = apct,
+                            .warn_level = if (apct) |p| warnLevel(reg, p) else 0,
+                            .prev_ref = session_ref,
+                        };
                     }
+                    break; // ranked is cheapest-first: only the best rival matters
                 }
                 return TurnPlan{
                     .action = .keep,
@@ -791,10 +807,44 @@ test "a warm cache is worth paying a little for, but not a lot" {
     try std.testing.expectEqualStrings("p/cheap", swap.choice.model.ref);
 }
 
-test "affinity is dropped once the prompt cache would be cold" {
+test "a warm cache still holds, and a cold one does not" {
+    // Affinity only survives on merit: the session model is dearer per token but
+    // its prefix is warm, and the rival is priced between the two, so whether it
+    // stays depends entirely on the cache.
     const models = [_]cat.Model{
-        .{ .ref = "p/session", .provider = "p", .id = "session", .in = 5.0, .out = 5.0, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
-        .{ .ref = "p/cheap", .provider = "p", .id = "cheap", .in = 0.1, .out = 0.1, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
+        .{ .ref = "p/session", .provider = "p", .id = "session", .in = 1.0, .out = 1.0, .cap = 80, .classes = &.{"hard"}, .bucket = "cash", .cache_read = 0.1 },
+        .{ .ref = "p/rival", .provider = "p", .id = "rival", .in = 0.5, .out = 0.5, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
+    };
+    const buckets = [_]cat.Bucket{tBucket("cash", .cash, 100)};
+    const reg = cat.Registry{ .buckets = &buckets, .cache_ttl_seconds = 300 };
+    const led = cat.Ledger{};
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const est = Est.fixed(100_000, 1_000);
+    // session warm $0.011, session cold $0.101, rival $0.0505.
+
+    // Warm: an idle gap inside the TTL keeps the session model, because
+    // re-prefilling 100k tokens costs more than the rival saves.
+    const warm = (try planTurn(arena.allocator(), &models, &reg, &led, 0, null, "p/session",
+        .{ .class = .hard, .est = est, .bar = 80, .idle_seconds = 10 })).?;
+    try std.testing.expectEqual(TurnAction.keep, warm.action);
+    try std.testing.expectEqual(SwapReason.none, warm.reason);
+    try std.testing.expectEqualStrings("p/session", warm.choice.model.ref);
+
+    // Cold: past the TTL there is no cache left to protect, so take the cheap one.
+    const cold = (try planTurn(arena.allocator(), &models, &reg, &led, 0, null, "p/session",
+        .{ .class = .hard, .est = est, .bar = 80, .idle_seconds = 600 })).?;
+    try std.testing.expectEqual(TurnAction.swap, cold.action);
+    try std.testing.expectEqual(SwapReason.cache_cold, cold.reason);
+    try std.testing.expectEqualStrings("p/rival", cold.choice.model.ref);
+}
+
+test "a session model that caches nothing is never held out of habit" {
+    // Same shape, but the session model has no prompt cache (cache_read 1.0), so
+    // there is nothing to defend and the cheaper rival wins even inside the TTL.
+    const models = [_]cat.Model{
+        .{ .ref = "p/session", .provider = "p", .id = "session", .in = 1.0, .out = 1.0, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
+        .{ .ref = "p/rival", .provider = "p", .id = "rival", .in = 0.5, .out = 0.5, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
     };
     const buckets = [_]cat.Bucket{tBucket("cash", .cash, 100)};
     const reg = cat.Registry{ .buckets = &buckets, .cache_ttl_seconds = 300 };
@@ -802,22 +852,14 @@ test "affinity is dropped once the prompt cache would be cold" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    // Warm: an idle gap inside the TTL keeps the 5x dearer session model,
-    // because re-prefilling would cost more than the model saves.
-    const warm = (try planTurn(arena.allocator(), &models, &reg, &led, 0, null, "p/session",
-        .{ .class = .hard, .est = Est.fixed(1000, 100), .bar = 80, .idle_seconds = 10 })).?;
-    try std.testing.expectEqual(TurnAction.keep, warm.action);
-    try std.testing.expectEqualStrings("p/session", warm.choice.model.ref);
-
-    // Cold: past the TTL there is no cache left to protect, so take the cheap one.
-    const cold = (try planTurn(arena.allocator(), &models, &reg, &led, 0, null, "p/session",
-        .{ .class = .hard, .est = Est.fixed(1000, 100), .bar = 80, .idle_seconds = 600 })).?;
-    try std.testing.expectEqual(TurnAction.swap, cold.action);
-    try std.testing.expectEqual(SwapReason.cache_cold, cold.reason);
-    try std.testing.expectEqualStrings("p/cheap", cold.choice.model.ref);
+    const plan = (try planTurn(arena.allocator(), &models, &reg, &led, 0, null, "p/session",
+        .{ .class = .hard, .est = Est.fixed(100_000, 1_000), .bar = 80, .idle_seconds = 10 })).?;
+    try std.testing.expectEqual(TurnAction.swap, plan.action);
+    try std.testing.expectEqual(SwapReason.cheaper, plan.reason);
+    try std.testing.expectEqualStrings("p/rival", plan.choice.model.ref);
 }
 
-test "planTurn keeps the session model while it is healthy (no churn)" {
+test "planTurn takes the cheaper candidate instead of holding the session model" {
     const models = [_]cat.Model{
         .{ .ref = "p/session", .provider = "p", .id = "session", .in = 1.0, .out = 1.0, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
         .{ .ref = "p/cheaper", .provider = "p", .id = "cheaper", .in = 0.1, .out = 0.1, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
@@ -827,12 +869,28 @@ test "planTurn keeps the session model while it is healthy (no churn)" {
     const led = cat.Ledger{};
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
+    const est = Est.fixed(1000, 100);
 
-    const plan = (try planTurn(arena.allocator(), &models, &reg, &led, 0, null, "p/session",
-        .{ .class = .hard, .est = Est.fixed(1000, 100), .bar = 80 })).?;
-    try std.testing.expectEqual(TurnAction.keep, plan.action);
-    try std.testing.expectEqual(SwapReason.none, plan.reason);
-    try std.testing.expectEqualStrings("p/session", plan.choice.model.ref);
+    // The session model is healthy but 10x dearer and caches nothing, so there is
+    // nothing to protect: take the cheaper one. This is the default contract --
+    // no loyalty.
+    const swap = (try planTurn(arena.allocator(), &models, &reg, &led, 0, null, "p/session",
+        .{ .class = .hard, .est = est, .bar = 80 })).?;
+    try std.testing.expectEqual(TurnAction.swap, swap.action);
+    try std.testing.expectEqual(SwapReason.cheaper, swap.reason);
+    try std.testing.expectEqualStrings("p/cheaper", swap.choice.model.ref);
+
+    // With the session model already the cheapest there is no churn, which is what
+    // keeps the router from thrashing between equals.
+    const tie = [_]cat.Model{
+        models[0],
+        .{ .ref = "p/dearer", .provider = "p", .id = "dearer", .in = 2.0, .out = 2.0, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
+    };
+    const keep = (try planTurn(arena.allocator(), &tie, &reg, &led, 0, null, "p/session",
+        .{ .class = .hard, .est = est, .bar = 80 })).?;
+    try std.testing.expectEqual(TurnAction.keep, keep.action);
+    try std.testing.expectEqual(SwapReason.none, keep.reason);
+    try std.testing.expectEqualStrings("p/session", keep.choice.model.ref);
 }
 
 test "planTurn swaps off a draining model (>= drain threshold)" {
