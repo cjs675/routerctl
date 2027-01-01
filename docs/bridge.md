@@ -80,6 +80,28 @@ deferrable scheduler can ask for the cheaper tier over the same socket; an
 unrecognised name falls back to `standard`. The interactive hook does not send one,
 so nothing changes for it -- an editor session is always priced at standard list.
 
+## Deferrable work: the queue's transport
+
+An editor session is never deferred, so the queue is a separate path rather than a
+hook. `router queue add` writes a job; the engine decides *when* it may run and *at
+which tier*; and the submission step is left to you, because it depends on which
+provider you are actually talking to:
+
+```
+router queue next --json        ->  [ {id, task, class, tier, model, bucket, cost_usd, ...} ]
+                                       |
+                                       v   tools/queue_run.py --cmd '<your transport>'
+                                    submit to the provider's batch endpoint
+                                       |
+router queue done <id> --model M  <-  {"model": "...", "cost": 0.012, "cached_tok": 1234}
+```
+
+That is the whole boundary: one JSON object in, one JSON object out. `queue done`
+books the spend into `data/log.ndjson`, so deferred work lands in the same ledger
+the shadow prices are computed from -- the queue cannot quietly spend outside the
+budgets. A dispatcher that fails marks the job failed with the reason rather than
+losing it.
+
 ## Providers
 
 | router provider | LiteLLM prefix | notes |
