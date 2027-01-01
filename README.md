@@ -1,52 +1,80 @@
-# zigRoute
+# router
 
-A blazing fast, spend-aware, head-first model routing engine written in **Zig 0.17**.
+A spend-aware, **expiry-first** model router. It picks the cheapest model that
+clears the capability bar for a task, and a *head* (most capable, cheapest of the
+capable) for planning turns — across OpenRouter, Bedrock, Alibaba (Qwen),
+Vertex/Gemini and Copilot.
 
-`zigRoute` ensures there is **always** a smartest-best-cheapest head model available for your AI agents and coding sessions, falling back gracefully through a prioritized chain when budgets run low.
-
-## Features
-
-- **Head-First Policy**: Automatically picks the cheapest high-performance model (starting with DeepSeek V4.1 Flash, Claude Haiku 5.5, etc.) so you don't burn expensive frontier tokens on simple tasks.
-- **Task Classification**: Intelligently classifies prompts into `trivial`, `code`, `hard`, or `plan` to apply appropriate routing heuristics.
-- **Zero Runtime Dependencies**: Compiled to a single native binary with Zig.
-- **Native Test Suite**: Rigorous validation of routing logic and classification rules.
-
-## Installation
+[![docs](https://github.com/cjs675/routerctl/actions/workflows/docs.yml/badge.svg)](https://cjs675.github.io/routerctl/)
+[![site](https://img.shields.io/badge/docs-cjs675.github.io%2Frouterctl-blue)](https://cjs675.github.io/routerctl/)
 
 ```bash
-git clone https://github.com/cjs675/zigRoute.git
-cd zigRoute
-zig build -Doptimize=ReleaseSafe
-cp zig-out/bin/router ~/.local/bin/router
+./routerctl          # build + start the proxy + interactive shell, all in one
 ```
 
-## Usage
+The point is not "cheapest per token". Every provider budget here is a different
+*kind* of money — cash, expiring trial credits, a subscription — and the router
+prices each with a **shadow price** $\lambda$ (the dual of a min-cost allocation
+LP), so it burns the credits you would otherwise waste and only spends cash when
+nothing free-or-expiring can do the job.
+
+| provider | kind | amount | expires | $\lambda$ |
+|---|---|---:|---|---|
+| OpenRouter `:free` | rate-limited quota | — | daily | ~0 |
+| Alibaba (Qwen) | prepaid credit | \$90 | 90 days | 0 if we'd waste it |
+| Copilot Pro | subscription | — | monthly | ~0 |
+| Bedrock native | prepaid credit | \$100 | 2027-07-01 | 0 if we'd waste it |
+| GCP → Vertex | prepaid credit | ~\$80 | ? | 0 if we'd waste it |
+| OpenRouter cash | real money | ~\$4 | never | 1 |
+
+## Quickstart
 
 ```bash
-# Print current smartest-best-cheapest head model
-router head
-
-# List the HEAD chain and fallback tiers
-router pool
-
-# Classify a task and view the optimal model pick
-router pick "refactor the caching layer in zig"
-
-# Show help & version
-router --help
-router --version
+zig --version                       # 0.17+
+uv pip install "litellm[proxy]"
+cp litellm/.env.example .env        # fill in at least one provider
+./routerctl
 ```
 
-## Development & Testing
+`./routerctl doctor` tells you exactly what's missing.
+
+## Components
+
+- **`router` (Zig)** — the policy brain: pure, tested decision logic and the
+  shadow-price solver. `src/policy.zig`.
+- **LiteLLM** — the transport: an OpenAI-compatible endpoint that streams to the
+  providers. `litellm/`.
+- **`routerctl` (Python)** — the control plane: one command, manages the proxy,
+  gives you a shell.
+
+Restarting from cold? `./routerctl` builds, refreshes the catalog, starts the
+proxy in the background, and drops you into a shell — no second terminal.
+
+## Docs
+
+Full design, the routing LP and its dual, and the command reference:
+
+### → **https://cjs675.github.io/routerctl/**
+
+Prefer them locally: `./routerctl docs`.
+
+## Layout
+
+```
+routerctl                  control plane (one command)
+src/core.zig               classifier
+src/catalog.zig            typed catalog + ledger + lambda-set I/O
+src/policy.zig             λ, effective cost, bars, ranked/pick, rebalance (LP dual)
+src/main.zig               CLI
+tools/build_catalog.py     catalog generator (live sources)
+litellm/                   config generator + callbacks + run script
+catalog/*.json             quality (curated) · buckets (curated) · models (generated)
+docs/                      the docs site (MkDocs Material)
+data/{ledger,lambdas}.json runtime state (gitignored)
+```
+
+## Tests
 
 ```bash
-# Run unit tests
-zig build test
-
-# Build debug binary
-zig build
+zig build test        # 11 passing
 ```
-
-## License
-
-MIT
