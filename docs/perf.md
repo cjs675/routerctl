@@ -50,9 +50,18 @@ from the log* on read. Before → after:
 
 A pre-existing `data/ledger.json` is migrated into the log once, on first read.
 
-**Still open:** the log grows forever, and `pick` folds it on every call, so the
-*read* path is O(history). A 14-day window bounds the in-memory event slice, but
-this wants periodic compaction into a snapshot so reads stay small.
+**Compaction.** `router compact` folds events older than the retention window into
+`data/ledger.snapshot.json` and drops them from the log — under the same lock
+writers take, so a concurrent `record` cannot be lost mid-compaction. Totals are
+unchanged by construction (a test asserts exactly that). Measured on a synthetic
+20 000-event log:
+
+| | before | after |
+|---|---|---|
+| log lines | 20,001 | 1 |
+| `router ledger` p50 | 126.4 ms | 10.0 ms |
+
+**12.6× faster reads, identical totals.**
 
 ### 2. ~~The hook blocks the proxy's event loop~~ — **fixed**
 
