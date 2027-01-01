@@ -8,6 +8,44 @@ changes are grouped by milestone rather than by release. The final section,
 
 ## [Unreleased]
 
+### Added
+
+- **A presentation layer** (`py/routerctl/`: `theme`, `render`, `chrome`). Colour,
+  layout and framing each have one home instead of being re-invented at every call
+  site.
+- **Themes.** Nine of them (Mint, Tokyo Night, Catppuccin Mocha, Dracula, Nord,
+  Gruvbox Dark, Solarized Light, GitHub Light, Terminal), ported from `jobctl` so
+  the two tools look like siblings. `routerctl theme <name>` persists the choice
+  atomically; truecolor with 256-colour and basic-16 fallbacks.
+- **A board.** Bare `routerctl` now shows what is running, what each credit has
+  left, and what deferring the queue would save, instead of dropping you into a
+  prompt cold. `routerctl --no-repl` shows it and returns.
+- **A command palette** in the shell. `:` lists everything with descriptions;
+  `:led` runs `/ledger` when only one command matches.
+- **`routerctl ledger`**, rendered from the engine's new `ledger --json`, so the
+  budgets view wears the theme and has usage meters.
+- **`--color auto|always|never`** and **`--theme <name>`**, as global flags.
+
+### Fixed
+
+- **Colour leaked into pipes.** Colour was hardcoded 4-bit ANSI at every call site
+  with no way to turn it off, so `routerctl doctor > file` wrote 12 raw escape
+  sequences into the file. Now: `NO_COLOR` is honoured, a non-TTY stdout is left
+  clean, `TERM=dumb` is respected, and `--color=always` overrides all of it.
+- **`routerctl` never looked in the repo's `.venv`.** `uv pip install
+  "litellm[proxy]"` puts the proxy there, but discovery only checked `PATH`, so a
+  stale `litellm` elsewhere would win -- or, as here, the install was invisible and
+  `doctor` reported it missing. A repo-local `.venv` is now checked first.
+- **`routerctl status` said `proxy: down healthy=False`.** It is a table now, and a
+  live process that does not answer reads as `degraded` rather than `down`, because
+  those are different problems.
+
+### Note
+
+`router pool`, `router backtest` and `router queue` still print the engine's own
+plain output. The engine is the scripting surface and stays deliberately colourless;
+bringing those three through the control plane's renderer is the remaining work.
+
 ### Changed
 
 - **The session default is now the cheapest candidate: no loyalty.** `planTurn`
