@@ -96,6 +96,9 @@ def seed_queue(tier: str) -> int:
              "--class", cls, "--est-in", str(in_tok), "--est-out", str(out_tok),
              "--tier", tier],
             capture_output=True, text=True,
+            # The engine resolves catalog/ and data/ relative to the working
+            # directory, so this must run from the repo root to work from anywhere.
+            cwd=str(ROOT),
         )
         if out.returncode != 0:
             print(f"! queue add failed: {out.stderr.strip()}")
