@@ -18,6 +18,7 @@ routerctl status                # proxy up/down + health
 routerctl down                  # stop the proxy
 routerctl chat                  # shell only (assume the proxy is up)
 routerctl head | pool | ledger | rebalance   # passthrough to router
+routerctl backtest | queue | profile | session   # ... and the rest of the engine
 ```
 
 Flags: `--build` (force a rebuild), `--refresh` (force a catalog refresh),
