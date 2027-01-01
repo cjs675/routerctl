@@ -137,12 +137,23 @@ frontier-model bill on hard tasks into "cheap model + rare escalation".
 
 ## P2 -- make progress measurable
 
-### 7. Backtest harness
+### 7. Backtest harness - **done**
 
-Record real routing traces and replay them offline, comparing policies: heuristic
-lambda vs LP dual, single model vs cascade, greedy vs cache-aware. Without this,
-every change above is an argument rather than a measurement. Cheap to build, and
-it is what turns the lambda work into an engineering discipline.
+`router backtest` replays the recorded log through each policy and reports what the
+same demand would have cost, so a routing change can be measured instead of argued.
+It drives the real `planTurn`/`pick`, so the numbers describe the shipping policy
+rather than a copy of it.
+
+```
+BACKTEST over 10 recorded request(s)
+  policy       turns  switches   cost (list)    cached
+  session         10         2   $   0.0455    280000
+  greedy          10         2   $   0.0455    280000   +0.0%
+  head            10         0   $   0.4405    320000   +868.8%
+```
+
+Scope: list price, credits not modelled, so it isolates routing and cache effects.
+The obvious next policy to add is a cascade (cheap first, escalate on failure).
 
 ### 8. Measure capability instead of curating it
 
