@@ -56,7 +56,7 @@ Three commands. That is the whole thing.
 
 ```bash
 uv pip install "litellm[proxy]"     # 1. the transport that talks to providers
-./routerctl install                 # 2. put `routerctl` on your PATH (once)
+./routerctl install                 # 2. put `routerctl` and `router` on PATH (once)
 routerctl                           # 3. go
 ```
 
