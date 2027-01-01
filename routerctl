@@ -114,6 +114,12 @@ def master_key() -> str:
     return os.environ.get("LITELLM_MASTER_KEY", "sk-local-dev")
 
 
+def client_endpoint() -> tuple[str, str]:
+    """OpenAI-compatible base URL and master key existing harnesses should use."""
+    host, port = host_port()
+    return f"http://{host}:{port}/v1", master_key()
+
+
 # ---------------------------------------------------------------- proxy control
 
 def proxy_pid() -> int | None:
@@ -363,6 +369,7 @@ def help_text() -> str:
   /tui              open the fullscreen interactive dashboard
   /model            open the model picker (provider -> model -> api key)
   /providers        choose which providers you have
+  /clients          point your own harness at the proxy
   /unpin            clear the pinned model, back to automatic routing
   /session          show the model this conversation is using
   /new              start a fresh session (drop model affinity)
@@ -382,6 +389,7 @@ PALETTE: list[tuple[str, str]] = [
     ("/tui", "open the fullscreen interactive dashboard"),
     ("/model", "open the model picker (provider -> model -> api key)"),
     ("/providers", "choose which providers you have"),
+    ("/clients", "point your own harness at the proxy"),
     ("/unpin", "clear the pinned model, back to automatic routing"),
     ("/session", "show the model this conversation is using"),
     ("/new", "start a fresh session (drop model affinity)"),
@@ -496,6 +504,9 @@ def repl(keep_alive: bool) -> None:
             continue
         if line == "/providers":
             cmd_setup([])
+            continue
+        if line == "/clients":
+            cmd_clients([])
             continue
         if line == "/model":
             cmd_pick([])
@@ -884,6 +895,10 @@ def cmd_tui(open_shell: bool = True) -> int:
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return dashboard()
 
+    def clients_info() -> tuple[str, str, str]:
+        url, key = client_endpoint()
+        return url, key, read_pin() or "auto"
+
     def on_enter(tab_i: int, item: TUI.ListItem | None) -> str | None:
         if item is None:
             return None
@@ -902,7 +917,7 @@ def cmd_tui(open_shell: bool = True) -> int:
         if tab_i == 1:
             provider = item.value.split("/", 1)[0]
             write_pin(item.value, provider)
-            return "refresh"
+            return "pinned"
         return None
 
     def on_space(tab_i: int, item: TUI.ListItem | None) -> str | None:
@@ -918,6 +933,7 @@ def cmd_tui(open_shell: bool = True) -> int:
         ("shell", "open the interactive chat shell", lambda: "shell"),
         ("setup", "open the provider multi-select", lambda: "setup"),
         ("pick", "open the provider -> model picker", lambda: "pick"),
+        ("clients", "use this model from your own client", lambda: "clients"),
         ("unpin", "clear the pinned model (auto-route)", lambda: (write_pin("", ""), "refresh")[1]),
         ("rebalance", "recompute LP-dual shadow prices", lambda: (router("rebalance"), "refresh")[1]),
         ("refresh", "reload catalog, ledger and queue", lambda: "refresh"),
@@ -925,12 +941,16 @@ def cmd_tui(open_shell: bool = True) -> int:
     ]
 
     # Keep the dashboard open across setup/pick/shell detours; only q/quit exits.
+    pending_clients = False
     while True:
         result = TUI.run_dashboard(
             load_tabs=_load_tui_tabs,
             actions={"enter": on_enter, "space": on_space, "u": on_unpin},
             palette_commands=palette,
+            clients_info=clients_info,
+            initial_clients=pending_clients,
         )
+        pending_clients = False
         if result == "shell":
             if not open_shell:
                 return 0
@@ -941,7 +961,8 @@ def cmd_tui(open_shell: bool = True) -> int:
             cmd_setup([])
             continue
         if result == "pick":
-            cmd_pick([])
+            if cmd_pick([]) == 0 and read_pin():
+                pending_clients = True
             continue
         return 0
 
@@ -1057,6 +1078,20 @@ def read_pin() -> str:
         return ""
 
 
+def _say_use_model(ref: str | None) -> None:
+    """After a pin/auto pick, show how to use it without changing harness."""
+    url, key = client_endpoint()
+    route = f"pinned route: {ref}" if ref else "automatic routing"
+    say("")
+    say(f"  {C['b']}Use it from your own client{C['r']} {C['dim']}- no harness to reimplement.{C['r']}")
+    say(f"    {C['dim']}base URL{C['r']}  {url}")
+    say(f"    {C['dim']}API key {C['r']}  {key}")
+    say(f"    {C['dim']}model   {C['r']}  \"auto\"  {C['dim']}({route}){C['r']}")
+    say(f"    {C['cy']}routerctl clients{C['r']}        {C['dim']}per-tool setup (opencode, codex, ...){C['r']}")
+    say(f"    {C['cy']}routerctl clients --env{C['r']}  {C['dim']}write OPENAI_BASE_URL and OPENAI_API_KEY to .env{C['r']}")
+    say(f"  {C['dim']}start the proxy with ./routerctl; the built-in shell is optional (press s, or run routerctl chat).{C['r']}")
+
+
 def ensure_key(provider: str, cfg: dict, interactive: bool = True, provided: str | None = None) -> bool:
     if cfg.get("auth") == "aws-iam":
         if aws_ok():
@@ -1110,6 +1145,7 @@ def cmd_pick(args: list[str]) -> int:
     if "--auto" in args:
         write_pin("", "")
         say("auto-routing enabled (pin cleared)")
+        _say_use_model(None)
         return 0
 
     def _arg(name: str) -> str | None:
@@ -1178,6 +1214,7 @@ def cmd_pick(args: list[str]) -> int:
         if picked == "__auto__":
             write_pin("", "")
             say("auto-routing enabled")
+            _say_use_model(None)
             return 0
         if picked == "__setup__":
             return cmd_setup([])
@@ -1211,7 +1248,8 @@ def cmd_pick(args: list[str]) -> int:
     write_pin(ref, provider)
     say(f"\n  {C['gr']}picked{C['r']} {C['b']}{ref}{C['r']}  ({provider})")
     say(f"  {C['dim']}pinned - the router will use it, and still falls back if that budget runs out.")
-    say(f"  {C['dim']}clear with `routerctl unpin`.  Start coding: ./routerctl{C['r']}")
+    say(f"  {C['dim']}clear with `routerctl unpin`.")
+    _say_use_model(ref)
     return 0
 
 
@@ -1276,7 +1314,11 @@ def cmd_clients(argv: list[str]) -> int:
         return 0
 
     say(f"\n{C['b']}point your clients at the router{C['r']}  {C['dim']}{url}  "
-        f"(master key: {master_key()}){C['r']}\n")
+        f"(master key: {master_key()}){C['r']}")
+    pinned = read_pin()
+    if pinned:
+        say(f"  {C['dim']}pinned route: {pinned} (client model stays \"auto\"){C['r']}")
+    say("")
     for c in CLIENTS:
         installed = bool(c["bin"]) and bool(shutil.which(c["bin"]))
         if c["bin"] is None:
