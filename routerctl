@@ -38,6 +38,9 @@ LITELLM_DIR = ROOT / "litellm"
 RUN_DIR = ROOT / ".run"
 PIDFILE = RUN_DIR / "litellm.pid"
 LOGFILE = RUN_DIR / "litellm.log"
+ROUTERD_PID = RUN_DIR / "routerd.pid"
+ROUTERD_LOG = RUN_DIR / "routerd.log"
+ROUTERD_SOCK = RUN_DIR / "router.sock"
 ROUTER_BIN = Path(os.environ.get("ROUTER_BIN", ROOT / "zig-out" / "bin" / "router"))
 HEALTH_PATHS = ("/health/readiness", "/health/liveliness", "/health")
 
@@ -157,6 +160,66 @@ def stop_proxy() -> None:
             break
     PIDFILE.unlink(missing_ok=True)
     say(f"{C['gr']}proxy stopped{C['r']}")
+
+
+# --------------------------------------------------------- routing daemon (routerd)
+
+def _pid_of(path: Path) -> int | None:
+    if not path.exists():
+        return None
+    try:
+        pid = int(path.read_text().strip())
+        os.kill(pid, 0)
+        return pid
+    except (ValueError, ProcessLookupError, PermissionError):
+        return None
+
+
+def routerd_pid() -> int | None:
+    return _pid_of(ROUTERD_PID)
+
+
+def start_routerd() -> None:
+    """Keep the routing state resident so the hook is not spawning per request."""
+    if routerd_pid():
+        say(f"{C['gr']}router daemon already running{C['r']} (pid {routerd_pid()})")
+        return
+    RUN_DIR.mkdir(exist_ok=True)
+    log = open(ROUTERD_LOG, "ab", buffering=0)
+    proc = subprocess.Popen(
+        [str(ROUTER_BIN), "serve", "--socket", str(ROUTERD_SOCK)],
+        cwd=str(ROOT), stdout=log, stderr=log, start_new_session=True,
+    )
+    ROUTERD_PID.write_text(str(proc.pid))
+    for _ in range(30):
+        if ROUTERD_SOCK.exists():
+            break
+        time.sleep(0.1)
+    say(f"{C['gr']}router daemon{C['r']} pid {proc.pid}  socket .run/router.sock")
+
+
+def stop_routerd() -> None:
+    pid = routerd_pid()
+    if not pid:
+        ROUTERD_PID.unlink(missing_ok=True)
+        ROUTERD_SOCK.unlink(missing_ok=True)
+        return
+    try:
+        os.killpg(os.getpgid(pid), signal.SIGTERM)
+    except Exception:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except Exception:
+            pass
+    for _ in range(20):
+        try:
+            os.kill(pid, 0)
+            time.sleep(0.2)
+        except ProcessLookupError:
+            break
+    ROUTERD_PID.unlink(missing_ok=True)
+    ROUTERD_SOCK.unlink(missing_ok=True)
+    say(f"{C['gr']}router daemon stopped{C['r']}")
 
 
 # ------------------------------------------------------------------- build steps
@@ -309,7 +372,9 @@ def repl(keep_alive: bool) -> None:
             continue
         if line == "/status":
             pid = proxy_pid()
-            say(f"proxy: {'up pid ' + str(pid) if pid else 'down'}   http://{host_port()[0]}:{host_port()[1]}   healthy={healthy()}")
+            rpid = routerd_pid()
+            say(f"proxy:  {'up pid ' + str(pid) if pid else 'down'}   healthy={healthy()}")
+            say(f"daemon: {'up pid ' + str(rpid) if rpid else 'down'}   {ROUTERD_SOCK}")
             continue
         if line == "/reset":
             history.clear()
@@ -361,6 +426,7 @@ def repl(keep_alive: bool) -> None:
         say(f"{C['dim']}[{tag}]{C['r']}{warn}")
 
     if not keep_alive:
+        stop_routerd()
         stop_proxy()
     say(f"{C['dim']}bye{C['r']}")
 
@@ -1120,11 +1186,14 @@ def main() -> int:
     if argv and argv[0] == "doctor":
         return cmd_doctor()
     if argv and argv[0] == "down":
+        stop_routerd()
         stop_proxy()
         return 0
     if argv and argv[0] == "status":
         pid = proxy_pid()
-        say(f"proxy: {'up pid ' + str(pid) if pid else 'down'}  healthy={healthy()}")
+        rpid = routerd_pid()
+        say(f"proxy:  {'up pid ' + str(pid) if pid else 'down'}  healthy={healthy()}")
+        say(f"daemon: {'up pid ' + str(rpid) if rpid else 'down'}  socket={ROUTERD_SOCK}")
         return 0
     if argv and argv[0] == "chat":
         repl(keep_alive=True)
@@ -1162,6 +1231,7 @@ def main() -> int:
 
     start_proxy()
     wait_healthy()
+    start_routerd()
 
     if ns.no_repl:
         say(f"{C['dim']}proxy is up; stop it with ./routerctl down{C['r']}")
