@@ -1,3 +1,6 @@
+# Python venv for the LiteLLM proxy
+.venv/
+
 # Zig build artifacts
 .zig-cache/
 zig-out/
