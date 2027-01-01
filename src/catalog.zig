@@ -14,6 +14,7 @@ pub const Paths = struct {
     pub const session = "data/session.json";
     pub const profile = "data/profile.json";
     pub const manual = "catalog/manual.json";
+    pub const queue = "data/queue.ndjson";
 };
 
 /// Which providers this user actually has. Empty means "all of them", so an
@@ -153,6 +154,23 @@ pub const Provider = struct {
     flex: bool = false,
 };
 
+/// Scheduling settings for the deferrable-work queue (`queue` in
+/// catalog/buckets.json).
+pub const QueueConfig = struct {
+    /// The off-peak window in which the batch tier is dispatched, as hours in
+    /// local time. The engine only has epoch seconds and no timezone database, so
+    /// local time is UTC plus `utc_offset_hours` -- set that to your offset and
+    /// the window means what you think it means. Start equal to end means
+    /// "always open", i.e. no window.
+    batch_window_start_hour: u8 = 22,
+    batch_window_end_hour: u8 = 6,
+    /// Your UTC offset in hours, so the window is not silently UTC-only.
+    utc_offset_hours: i32 = 0,
+    /// Head-room kept before a job's deadline when deciding whether it can afford
+    /// to wait for the window. A deadline beats a discount.
+    deadline_slack_seconds: u32 = 1800,
+};
+
 pub const ClassBars = struct {
     trivial: u8 = 55,
     code: u8 = 70,
@@ -174,6 +192,8 @@ pub const Registry = struct {
     providers: std.json.ArrayHashMap(Provider) = .{},
     /// Tier multipliers, from `tiers` in catalog/buckets.json.
     tiers: TierRates = .{},
+    /// Deferrable-work scheduling, from `queue` in catalog/buckets.json.
+    queue: QueueConfig = .{},
     class_bars: ClassBars = .{},
     head_bar: u8 = 90,
     lambda_overrides: LambdaOverrides = .{},
@@ -332,9 +352,11 @@ fn exists(io: std.Io, path: []const u8) bool {
     return true;
 }
 
-/// Append one record as a line: locked, then seek to end. O(1), race-free.
-pub fn appendRecord(allocator: std.mem.Allocator, io: std.Io, path: []const u8, rec: LogRecord) !void {
-    const line = try std.json.Stringify.valueAlloc(allocator, rec, .{});
+/// Append one JSON value as a line: locked, then seek to end. O(1), race-free.
+/// Shared by the spend ledger and the deferrable-work queue, which both keep
+/// append-only logs folded on read.
+pub fn appendLine(allocator: std.mem.Allocator, io: std.Io, path: []const u8, value: anytype) !void {
+    const line = try std.json.Stringify.valueAlloc(allocator, value, .{});
     const dir = std.Io.Dir.cwd();
     if (std.fs.path.dirname(path)) |d| try dir.createDirPath(io, d);
     const f = try dir.createFile(io, path, .{ .truncate = false, .lock = .exclusive });
@@ -346,6 +368,11 @@ pub fn appendRecord(allocator: std.mem.Allocator, io: std.Io, path: []const u8, 
     try w.interface.writeAll(line);
     try w.interface.writeAll("\n");
     try w.flush();
+}
+
+/// Append one ledger record as a line: locked, then seek to end. O(1), race-free.
+pub fn appendRecord(allocator: std.mem.Allocator, io: std.Io, path: []const u8, rec: LogRecord) !void {
+    try appendLine(allocator, io, path, rec);
 }
 
 fn addCost(states: *std.ArrayList(BucketState), allocator: std.mem.Allocator, id: []const u8, cost: f64, recent: bool) !void {
