@@ -8,6 +8,7 @@ routerctl - one command to run the whole thing.
   routerctl uninstall      remove it from PATH
   routerctl setup          which providers do you actually have?
   routerctl pick           the model picker (provider -> model -> api key)
+  routerctl clients        point opencode / codex / etc at the proxy
   routerctl doctor         check the environment
   routerctl status         is the proxy up?
   routerctl down           stop the proxy
@@ -897,6 +898,86 @@ def cmd_pick(args: list[str]) -> int:
     return 0
 
 
+# --------------------------------------------------------------------- clients
+
+# How each client gets pointed at the proxy. `verified` = confirmed against the
+# tool's own docs/schema; unverified entries say so rather than guess a format.
+CLIENTS = [
+    {
+        "id": "opencode", "name": "opencode", "bin": "opencode", "verified": True,
+        "how": [
+            "in opencode:  /connect  ->  choose the LiteLLM gateway  ->  http://127.0.0.1:4000",
+            "then:  /models  and select 'router' (the hook rewrites the model per request)",
+            "docs: https://opencode.ai/docs/providers  (Gateways -> LiteLLM)",
+        ],
+    },
+    {
+        "id": "codex", "name": "codex", "bin": "codex", "verified": False,
+        "how": [
+            "set in the environment it runs in:",
+            "  OPENAI_BASE_URL=http://127.0.0.1:4000/v1",
+            "  OPENAI_API_KEY=$LITELLM_MASTER_KEY",
+            "(its config.toml also supports custom providers; check the shape for your",
+            " version before editing ~/.codex/config.toml - not verified here)",
+        ],
+    },
+    {
+        "id": "agy", "name": "agy (Antigravity)", "bin": "agy", "verified": False,
+        "how": [
+            "point its OpenAI-compatible endpoint at http://127.0.0.1:4000/v1",
+            "and set the key to $LITELLM_MASTER_KEY",
+            "(its settings format is not verified here - it may only take a Gemini key)",
+        ],
+    },
+    {
+        "id": "generic", "name": "any OpenAI-compatible client", "bin": None, "verified": True,
+        "how": [
+            "  OPENAI_BASE_URL=http://127.0.0.1:4000/v1",
+            "  OPENAI_API_KEY=$LITELLM_MASTER_KEY",
+            "  model: \"auto\"",
+        ],
+    },
+]
+
+
+def _points_here() -> bool:
+    base = os.environ.get("OPENAI_BASE_URL") or os.environ.get("OPENAI_API_BASE") or ""
+    host, port = host_port()
+    return f":{port}" in base
+
+
+def cmd_clients(argv: list[str]) -> int:
+    load_env()
+    host, port = host_port()
+    url = f"http://{host}:{port}/v1"
+
+    if "--env" in argv:
+        set_env_var("OPENAI_BASE_URL", url)
+        set_env_var("OPENAI_API_KEY", master_key())  # resolved, not a ${...} placeholder
+        say(f"{C['gr']}wrote OPENAI_BASE_URL and OPENAI_API_KEY to .env{C['r']}")
+        say(f"{C['dim']}they point at {url} with your master key{C['r']}")
+        return 0
+
+    say(f"\n{C['b']}point your clients at the router{C['r']}  {C['dim']}{url}  "
+        f"(master key: {master_key()}){C['r']}\n")
+    for c in CLIENTS:
+        installed = bool(c["bin"]) and bool(shutil.which(c["bin"]))
+        if c["bin"] is None:
+            state = "always"
+        else:
+            state = "found" if installed else f"{C['dim']}not installed{C['r']}"
+        mark = f"{C['gr']}verified{C['r']}" if c["verified"] else f"{C['ye']}unverified{C['r']}"
+        say(f"  {C['b']}{c['name']}{C['r']}   [{state}]   {mark}")
+        for line in c["how"]:
+            say(f"      {line}")
+        say("")
+
+    say(f"{C['dim']}routerctl clients --env   writes the universal env vars to .env{C['r']}")
+    say(f"{C['dim']}'unverified' means I could not confirm the tool's config format - "
+        f"the env vars above work for most OpenAI-compatible clients.{C['r']}\n")
+    return 0
+
+
 # ---------------------------------------------------------------------- install
 
 def _path_dirs() -> list[str]:
@@ -1051,6 +1132,8 @@ def main() -> int:
     if argv and argv[0] == "docs":
         serve_docs()
         return 0
+    if argv and argv[0] == "clients":
+        return cmd_clients(argv[1:])
     if argv and argv[0] == "install":
         return cmd_install(argv[1:])
     if argv and argv[0] == "uninstall":
