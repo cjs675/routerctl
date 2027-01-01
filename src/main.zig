@@ -305,6 +305,16 @@ fn cmdLedger(reg: cat.Registry, led: cat.Ledger, now: i64, lset: ?*const cat.Lam
         }
         print("\n", .{});
     }
+    var cached: u64 = 0;
+    var input: u64 = 0;
+    for (led.events) |e| {
+        cached += e.cached_tok;
+        input += e.in_tok;
+    }
+    if (input > 0) {
+        const pct = @as(f64, @floatFromInt(cached)) / @as(f64, @floatFromInt(input)) * 100.0;
+        print("  cache: {d} of {d} input tokens served from cache ({d:.1}%)\n", .{ cached, input, pct });
+    }
     print("  events: {d}\n\n", .{led.events.len});
 }
 
@@ -318,6 +328,7 @@ fn cmdRecord(arena: std.mem.Allocator, mf: cat.ModelsFile, reg: cat.Registry, le
     const klass = flagValue(items, "--class") orelse "";
     const in_tok = if (flagValue(items, "--in")) |v| (std.fmt.parseInt(u64, v, 10) catch 0) else 0;
     const out_tok = if (flagValue(items, "--out")) |v| (std.fmt.parseInt(u64, v, 10) catch 0) else 0;
+    const cached_tok = if (flagValue(items, "--cached")) |v| (std.fmt.parseInt(u64, v, 10) catch 0) else 0;
     var cost: f64 = if (flagValue(items, "--cost")) |v| (std.fmt.parseFloat(f64, v) catch 0) else 0;
     if (cost == 0 and model.len > 0) {
         for (mf.models) |m| {
@@ -332,7 +343,7 @@ fn cmdRecord(arena: std.mem.Allocator, mf: cat.ModelsFile, reg: cat.Registry, le
 
     try cat.appendRecord(arena, io, cat.Paths.log, .{
         .t = "e", .ts = now, .bucket = bucket, .model = model, .class = klass,
-        .in_tok = in_tok, .out_tok = out_tok, .cost = cost,
+        .in_tok = in_tok, .out_tok = out_tok, .cost = cost, .cached_tok = cached_tok,
     });
     print("recorded ${d:.6} on {s} ({s})\n", .{ cost, bucket, model });
 }
