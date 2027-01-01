@@ -66,11 +66,25 @@ pub fn main(init: std.process.Init) !void {
     const lp: ?*const cat.LambdaSet = if (lset.entries.len > 0) &lset else null;
     const pin = cat.readJsonOr(cat.Pin, arena, io, cat.Paths.pin, .{});
     const isession = cat.readJsonOr(cat.Session, arena, io, cat.Paths.session, .{});
+    const profile = cat.readJsonOr(cat.Profile, arena, io, cat.Paths.profile, .{});
+    // Only route across providers the user says they have.
+    const mfa = cat.ModelsFile{
+        .generated_at = mf.generated_at,
+        .models = try cat.filterByProfile(arena, mf.models, profile),
+    };
 
     if (std.mem.eql(u8, cmd, "head")) {
-        try cmdHead(arena, mf, reg, led, now, lp, json);
+        try cmdHead(arena, mfa, reg, led, now, lp, json);
     } else if (std.mem.eql(u8, cmd, "pick")) {
-        try cmdPick(arena, mf, reg, led, isession, io, now, lp, pin, items, json);
+        try cmdPick(arena, mfa, reg, led, isession, io, now, lp, pin, items, json);
+    } else if (std.mem.eql(u8, cmd, "profile")) {
+        if (profile.selectsAll()) {
+            print("profile   all providers (no data/profile.json)\n", .{});
+        } else {
+            print("profile   {d} provider(s): ", .{profile.providers.len});
+            for (profile.providers, 0..) |p, i| print("{s}{s}", .{ if (i > 0) ", " else "", p });
+            print("\n  routing over {d} of {d} catalog models\n", .{ mfa.models.len, mf.models.len });
+        }
     } else if (std.mem.eql(u8, cmd, "session")) {
         if (isession.ref.len == 0) {
             print("no active session - the next `pick` starts one\n", .{});
@@ -93,7 +107,7 @@ pub fn main(init: std.process.Init) !void {
         try cat.writeJson(arena, io, cat.Paths.pin, cat.Pin{});
         print("pin cleared - back to automatic routing\n", .{});
     } else if (std.mem.eql(u8, cmd, "pool")) {
-        try cmdPool(arena, mf, reg, led, now, lp, json);
+        try cmdPool(arena, mfa, reg, led, now, lp, json);
     } else if (std.mem.eql(u8, cmd, "ledger")) {
         cmdLedger(reg, led, now, lp, json);
     } else if (std.mem.eql(u8, cmd, "rebalance")) {
@@ -435,6 +449,7 @@ fn printHelp() void {
         \\                    flags: --est-in N  --est-out N  --auto  --fresh
         \\  session           show the active model (session affinity)
         \\  newsession        forget the session (next pick starts fresh)
+        \\  profile           show which providers are in use
         \\  pool              best 3 models per task class (+ head)
         \\  ledger            budget buckets, spend, shadow price, warnings
         \\  rebalance         solve the LP dual over recent demand -> shadow prices
