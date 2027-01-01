@@ -73,7 +73,7 @@ uv pip install "litellm[proxy]"     # or: pip install "litellm[proxy]"
 routerctl                           # build + proxy + shell
 ```
 
-No key yet? The picker opens on first run.
+No key yet? First run asks which providers you have, then opens the picker.
 
 You should see something like:
 
