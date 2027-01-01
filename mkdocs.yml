@@ -43,5 +43,6 @@ extra_javascript:
 nav:
   - Home: index.md
   - Design: design.md
+  - Performance: perf.md
   - LiteLLM bridge: bridge.md
   - CLI: cli.md
