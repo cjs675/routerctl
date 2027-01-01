@@ -1,0 +1,87 @@
+# LiteLLM bridge
+
+The router decides **what** to call; LiteLLM does the calling. `litellm/` is the
+glue.
+
+```
+litellm/
+  gen_config.py        generates config.yaml (one deployment per catalog model)
+  custom_callbacks.py  the pre-call / success hooks
+  run.sh               build + refresh catalog + launch the proxy
+  .env.example         provider keys
+```
+
+## Deployments
+
+`gen_config.py` emits one deployment per catalog model, with `model_name` set to
+the **router ref** so the hook can simply assign `data["model"] = <ref>`:
+
+```yaml
+model_list:
+  - model_name: "openrouter/anthropic/claude-haiku-5.5"
+    litellm_params:
+      model: "openrouter/anthropic/claude-haiku-5.5"
+      api_key: os.environ/OPENROUTER_API_KEY
+  - model_name: "bedrock/amazon.nova-lite-v1:0"
+    litellm_params:
+      model: "bedrock/us.amazon.nova-lite-v1:0"   # Nova via inference profile
+      aws_region_name: us-east-2
+
+litellm_settings:
+  callbacks: custom_callbacks.proxy_handler_instance
+  drop_params: true
+```
+
+Re-run it whenever the catalog changes (`./routerctl --refresh` does this).
+
+## The hook
+
+```python
+class _PolicyHandler(CustomLogger):
+    async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
+        out = _router(["pick", <last user message>, "--json", "--est-in", ...])
+        data["model"] = json.loads(out)["ref"]      # rewrite the target
+        return data
+
+    async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
+        _router(["record", "--bucket", ..., "--in", ..., "--out", ...])
+```
+
+Two rules the bridge follows:
+
+1. **Fail open.** If the router binary is missing or errors, `data["model"]` falls
+   back to `ROUTER_DEFAULT_MODEL` and the request still goes through. The router
+   must never break your editor.
+2. **Observe, don't guess.** Rate-limit headers returned by the provider are read
+   after each call and fed to `router observe`, which is what makes the 50 / 75 %
+   warnings trustworthy.
+
+## Running it
+
+```bash
+uv pip install "litellm[proxy]"     # or pip install "litellm[proxy]"
+cp litellm/.env.example .env        # fill in keys
+./litellm/run.sh                    # or, better, ./routerctl
+```
+
+Then point any OpenAI-compatible client at `http://127.0.0.1:4000` with
+`Authorization: Bearer $LITELLM_MASTER_KEY`. Because the hook rewrites the model
+on every call, clients can just send `model: "auto"`.
+
+The whole thing is managed for you by [`routerctl`](cli.md#routerctl) — no second
+terminal.
+
+## Providers
+
+| router provider | LiteLLM prefix | notes |
+|---|---|---|
+| `openrouter` | `openrouter/` | live prices; `:free` models |
+| `bedrock` | `bedrock/` | Nova via `us.` inference profile |
+| `alibaba` | `dashscope/` | Qwen only, international endpoint |
+| `gemini` | `vertex_ai/` | route via Vertex so GCP credits apply |
+| `copilot` | `github_copilot/` | disabled — no official API |
+
+!!! warning "Anthropic Claude on Bedrock"
+    Claude is billed through AWS Marketplace and is **not** covered by the \$100
+    free-plan credit, so it lives in its own `bedrock_spend` bucket at
+    $\lambda = 1$.
