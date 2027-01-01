@@ -8,21 +8,54 @@ The one command you need.
 
 ```bash
 ./routerctl                     # build + refresh + start proxy + shell
+./routerctl pick                # the model picker (provider -> model -> api key)
+./routerctl unpin               # drop a pinned model, back to automatic routing
 ./routerctl doctor              # check the environment
 ./routerctl status              # proxy up/down + health
 ./routerctl down                # stop the proxy
 ./routerctl chat                # shell only (assume the proxy is up)
-./routerctl head | pick | pool | ledger | rebalance   # passthrough to router
+./routerctl head | pool | ledger | rebalance   # passthrough to router
 ```
 
 Flags: `--build` (force a rebuild), `--refresh` (force a catalog refresh),
 `--keep-alive` (leave the proxy running on exit), `--no-repl`.
+
+### Picking a model
+
+`./routerctl pick` opens an arrow-key picker:
+
+```
+✨ Auto - let the router choose
+  bedrock       34 models   run: aws login
+  openrouter    24 models   needs OPENROUTER_API_KEY
+  alibaba        5 models   needs DASHSCOPE_API_KEY
+  gemini         3 models   needs GOOGLE_APPLICATION_CREDENTIALS
+```
+
+Arrow keys to move, type to filter, Enter to open a provider, then pick a model
+(sorted by capability). If the provider's key is not set you are prompted for it
+(hidden) and it is written to `.env`. Exit and code.
+
+Picking a model **pins** it: the router will use it, and still falls back to
+automatic routing if that model's budget runs out. Clear it with
+`./routerctl unpin`, or choose **Auto** in the picker.
+
+Non-interactive / scriptable:
+
+```bash
+./routerctl pick --list                          # list providers and models
+./routerctl pick --select bedrock/openai.gpt-6.1-terra
+./routerctl pick --select openrouter/x --key sk-or-...   # set the key too
+./routerctl pick --auto                          # clear the pin
+```
 
 ### The shell
 
 | input | effect |
 |---|---|
 | `<text>` | chat — routed automatically per task |
+| `/model` | open the model picker (provider → model → api key) |
+| `/unpin` | clear the pinned model, back to automatic routing |
 | `/head` | cheapest model clearing the head bar |
 | `/pick <task>` | classify a task and show the chosen model |
 | `/pool` | best model per task class |
@@ -40,6 +73,8 @@ router pick "<task>" [--json]   # classify, then pick  (--est-in / --est-out)
 router pool                     # best 3 models per task class
 router ledger                   # budgets, spend, λ, warnings  ([dual] or [heur])
 router rebalance                # solve the LP dual → shadow prices
+router pin <provider>/<model>   # force one model (overrides cost routing)
+router unpin                    # clear the pin, back to automatic routing
 router record  --bucket B --model M --class C --in N --out N [--cost USD]
 router observe --model M --remaining R --limit L [--reset EPOCH]
 router --version | --help
