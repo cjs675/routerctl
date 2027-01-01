@@ -36,8 +36,17 @@
    "kind": "subscription",
    "litellm_prefix": "github_copilot",
    "price_source": "none",
-   "enabled": false,
-   "note": "No official API. Pluggable but disabled. Enable only if you accept the ToS-gray device-flow shim."
+   "enabled": true,
+   "note": "No official API. Select it and enter a model by hand if you use a device-flow shim.",
+   "manual": true
+  },
+  "azure": {
+   "kind": "direct",
+   "litellm_prefix": "azure",
+   "api_key_env": "AZURE_API_KEY",
+   "price_source": "none",
+   "manual": true,
+   "note": "Azure for Students / Azure OpenAI. Models are addressed by YOUR deployment name, so enter it by hand. Also needs AZURE_API_BASE (and optionally AZURE_API_VERSION)."
   }
  },
  "buckets": [
@@ -112,6 +121,16 @@
    "overage_allowed": false,
    "enabled": false,
    "note": "Sunk subscription. Monthly reset."
+  },
+  {
+   "id": "azure_credit",
+   "provider": "azure",
+   "kind": "prepaid_credit",
+   "granted_usd": 100.0,
+   "expires_at": null,
+   "reset": "none",
+   "overage_allowed": false,
+   "note": "Azure for Students credit."
   }
  ],
  "bucket_rules": [
