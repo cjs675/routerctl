@@ -8,6 +8,7 @@ pub const Paths = struct {
     pub const registry = "catalog/buckets.json";
     pub const ledger = "data/ledger.json";
     pub const log = "data/log.ndjson";
+    pub const snapshot = "data/ledger.snapshot.json";
     pub const lambdas = "data/lambdas.json";
     pub const pin = "data/pin.json";
     pub const session = "data/session.json";
@@ -158,6 +159,19 @@ pub const Event = struct {
     cost: f64 = 0,
 };
 
+pub const ArchivedSpend = struct {
+    bucket: []const u8,
+    spent_usd: f64 = 0,
+};
+
+/// Compaction output: totals for events older than the retention window, plus
+/// the last known observations. Lets reads stay small as the log grows.
+pub const Snapshot = struct {
+    archived: []const ArchivedSpend = &.{},
+    observed: []const Observed = &.{},
+    compacted_at: i64 = 0,
+};
+
 /// A computed shadow price (the LP dual) for one bucket.
 pub const LambdaEntry = struct {
     bucket: []const u8,
@@ -272,7 +286,7 @@ fn addCost(states: *std.ArrayList(BucketState), allocator: std.mem.Allocator, id
 
 /// Fold the log (+ a one-time migration of the old data/ledger.json) into the
 /// view the policy engine consumes.
-pub fn loadLog(allocator: std.mem.Allocator, io: std.Io, log_path: []const u8, legacy_path: []const u8, now: i64) !Ledger {
+pub fn loadLog(allocator: std.mem.Allocator, io: std.Io, log_path: []const u8, legacy_path: []const u8, snapshot_path: []const u8, now: i64) !Ledger {
     if (!exists(io, log_path)) {
         if (readJson(Ledger, allocator, io, legacy_path)) |old| {
             for (old.events) |e| {
@@ -290,11 +304,27 @@ pub fn loadLog(allocator: std.mem.Allocator, io: std.Io, log_path: []const u8, l
         } else |_| {}
     }
 
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, log_path, allocator, std.Io.Limit.limited(256 << 20)) catch return .{};
-
-    var events = std.ArrayList(Event).empty;
     var states = std.ArrayList(BucketState).empty;
     var observed = std.ArrayList(Observed).empty;
+
+    // Seed from the last compaction: those events are older than the retention
+    // window, so they count toward the totals but contribute nothing to spent_7d.
+    if (readJson(Snapshot, allocator, io, snapshot_path)) |snap| {
+        for (snap.archived) |a| {
+            try states.append(allocator, .{ .id = a.bucket, .spent_usd = a.spent_usd });
+        }
+        for (snap.observed) |o| {
+            try observed.append(allocator, .{ .model = o.model, .remaining = o.remaining, .limit = o.limit, .reset_at = o.reset_at });
+        }
+    } else |_| {}
+
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, log_path, allocator, std.Io.Limit.limited(256 << 20)) catch return .{
+        .updated_at = now,
+        .buckets = states.items,
+        .observed = observed.items,
+    };
+
+    var events = std.ArrayList(Event).empty;
 
     const cutoff = now - event_window_days * 86400;
     const week_ago = now - 7 * 86400;
@@ -335,6 +365,94 @@ pub fn loadLog(allocator: std.mem.Allocator, io: std.Io, log_path: []const u8, l
         .observed = observed.items,
         .events = events.items,
     };
+}
+
+fn addArchived(list: *std.ArrayList(ArchivedSpend), allocator: std.mem.Allocator, bucket: []const u8, cost: f64) !void {
+    for (list.items) |*a| {
+        if (std.mem.eql(u8, a.bucket, bucket)) {
+            a.spent_usd += cost;
+            return;
+        }
+    }
+    try list.append(allocator, .{ .bucket = bucket, .spent_usd = cost });
+}
+
+fn upsertObserved(list: *std.ArrayList(Observed), allocator: std.mem.Allocator, r: LogRecord) !void {
+    for (list.items) |*o| {
+        if (std.mem.eql(u8, o.model, r.model)) {
+            o.remaining = r.remaining;
+            o.limit = r.limit;
+            o.reset_at = r.reset_at;
+            return;
+        }
+    }
+    try list.append(allocator, .{
+        .model = r.model, .remaining = r.remaining, .limit = r.limit, .reset_at = r.reset_at,
+    });
+}
+
+pub const Compaction = struct {
+    folded: usize = 0,
+    kept: usize = 0,
+    buckets: usize = 0,
+};
+
+/// Fold events older than `keep_days` into the snapshot and drop them from the
+/// log, so reads stop growing. Totals are unchanged by construction.
+pub fn compact(allocator: std.mem.Allocator, io: std.Io, log_path: []const u8, snapshot_path: []const u8, now: i64, keep_days: i64) !Compaction {
+    const before = readJson(Snapshot, allocator, io, snapshot_path) catch Snapshot{};
+
+    var archived = std.ArrayList(ArchivedSpend).empty;
+    for (before.archived) |a| {
+        try archived.append(allocator, .{ .bucket = a.bucket, .spent_usd = a.spent_usd });
+    }
+    var observed = std.ArrayList(Observed).empty;
+    for (before.observed) |o| {
+        try observed.append(allocator, .{ .model = o.model, .remaining = o.remaining, .limit = o.limit, .reset_at = o.reset_at });
+    }
+
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, log_path, allocator, std.Io.Limit.limited(256 << 20)) catch return .{};
+
+    const cutoff = now - keep_days * 86400;
+    var keep = std.ArrayList(u8).empty;
+    var folded: usize = 0;
+    var kept: usize = 0;
+
+    var it = std.mem.splitScalar(u8, bytes, '\n');
+    while (it.next()) |line| {
+        if (line.len == 0) continue;
+        const parsed = std.json.parseFromSlice(LogRecord, allocator, line, .{ .ignore_unknown_fields = true }) catch continue;
+        const r = parsed.value;
+        if (std.mem.eql(u8, r.t, "e") and r.ts < cutoff) {
+            try addArchived(&archived, allocator, r.bucket, r.cost);
+            folded += 1;
+            continue;
+        }
+        if (std.mem.eql(u8, r.t, "o")) {
+            // observations are tiny and latest-wins; they live in the snapshot
+            try upsertObserved(&observed, allocator, r);
+        }
+        try keep.appendSlice(allocator, line);
+        try keep.append(allocator, '\n');
+        kept += 1;
+    }
+
+    try writeJson(allocator, io, snapshot_path, Snapshot{
+        .archived = archived.items,
+        .observed = observed.items,
+        .compacted_at = now,
+    });
+
+    // Rewrite the log under the same lock writers take, so a concurrent record
+    // cannot be lost mid-compaction.
+    const f = try std.Io.Dir.cwd().createFile(io, log_path, .{ .truncate = true, .lock = .exclusive });
+    defer f.close(io);
+    var buf: [8192]u8 = undefined;
+    var w = f.writer(io, &buf);
+    try w.interface.writeAll(keep.items);
+    try w.flush();
+
+    return .{ .folded = folded, .kept = kept, .buckets = archived.items.len };
 }
 
 /// Read + parse a JSON file into T. Caller owns the arena; nothing is freed.
@@ -391,7 +509,7 @@ test "log: appends fold into bucket totals and observations" {
     try appendRecord(allocator, io, path, .{ .t = "e", .ts = 3000, .bucket = "b", .model = "m2", .cost = 2.0 });
     try appendRecord(allocator, io, path, .{ .t = "o", .ts = 3000, .model = "m2", .remaining = 7, .limit = 50 });
 
-    const led = try loadLog(allocator, io, path, ".zig-cache/does-not-exist.json", 3000);
+    const led = try loadLog(allocator, io, path, ".zig-cache/does-not-exist.json", ".zig-cache/no-snap.json", 3000);
     try std.testing.expectEqual(@as(usize, 3), led.events.len);
     try std.testing.expectEqual(@as(f64, 2.0), led.state("a").spent_usd);
     try std.testing.expectEqual(@as(f64, 2.0), led.state("b").spent_usd);
@@ -412,7 +530,7 @@ test "log: the latest observation for a model wins" {
     try appendRecord(allocator, io, path, .{ .t = "o", .ts = 1, .model = "m", .remaining = 7, .limit = 50 });
     try appendRecord(allocator, io, path, .{ .t = "o", .ts = 2, .model = "m", .remaining = 3, .limit = 50 });
 
-    const led = try loadLog(allocator, io, path, ".zig-cache/does-not-exist.json", 2);
+    const led = try loadLog(allocator, io, path, ".zig-cache/does-not-exist.json", ".zig-cache/no-snap.json", 2);
     try std.testing.expectEqual(@as(usize, 1), led.observed.len);
     try std.testing.expectEqual(@as(?u64, 3), led.observed[0].remaining);
 }
@@ -436,8 +554,50 @@ test "log: migrates a legacy ledger.json once" {
         .observed = &.{.{ .model = "m", .remaining = 9, .limit = 50 }},
     });
 
-    const led = try loadLog(allocator, io, log, legacy, 100);
+    const led = try loadLog(allocator, io, log, legacy, ".zig-cache/no-snap.json", 100);
     try std.testing.expect(exists(io, log)); // migrated into the log
     try std.testing.expectEqual(@as(f64, 0.25), led.state("a").spent_usd);
     try std.testing.expectEqual(@as(usize, 1), led.observed.len);
+}
+
+test "compaction preserves the totals the policy sees" {
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const log = ".zig-cache/test-compact.ndjson";
+    const snap = ".zig-cache/test-compact.snap.json";
+    std.Io.Dir.cwd().deleteFile(io, log) catch {};
+    std.Io.Dir.cwd().deleteFile(io, snap) catch {};
+    defer {
+        std.Io.Dir.cwd().deleteFile(io, log) catch {};
+        std.Io.Dir.cwd().deleteFile(io, snap) catch {};
+    }
+
+    const now: i64 = 1_000_000_000;
+    const old = now - 20 * 86400; // outside the retention window
+    const recent = now - 2 * 86400;
+
+    try appendRecord(allocator, io, log, .{ .t = "e", .ts = old, .bucket = "a", .cost = 1.0 });
+    try appendRecord(allocator, io, log, .{ .t = "e", .ts = old + 1, .bucket = "b", .cost = 2.0 });
+    try appendRecord(allocator, io, log, .{ .t = "e", .ts = recent, .bucket = "a", .cost = 0.5 });
+    try appendRecord(allocator, io, log, .{ .t = "o", .ts = recent, .model = "m", .remaining = 4, .limit = 50 });
+
+    const before = try loadLog(allocator, io, log, ".zig-cache/none.json", snap, now);
+    const a_before = before.state("a").spent_usd;
+    const b_before = before.state("b").spent_usd;
+
+    const c = try compact(allocator, io, log, snap, now, event_window_days);
+    try std.testing.expectEqual(@as(usize, 2), c.folded); // the two old events
+    try std.testing.expectEqual(@as(usize, 2), c.kept); // recent event + observation
+
+    // Same totals, now partly coming from the snapshot.
+    const after = try loadLog(allocator, io, log, ".zig-cache/none.json", snap, now);
+    try std.testing.expectEqual(a_before, after.state("a").spent_usd);
+    try std.testing.expectEqual(b_before, after.state("b").spent_usd);
+    try std.testing.expectEqual(@as(f64, 1.5), after.state("a").spent_usd);
+    try std.testing.expectEqual(@as(f64, 2.0), after.state("b").spent_usd);
+    try std.testing.expectEqual(@as(usize, 1), after.observed.len);
+    try std.testing.expectEqual(@as(?u64, 4), after.observed[0].remaining);
 }
