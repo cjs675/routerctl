@@ -23,6 +23,12 @@ changes are grouped by milestone rather than by release. The final section,
 
 ### Added
 
+- **Post-pick client guidance.** `routerctl pick` now prints the OpenAI-compatible
+  base URL, master key, `model: "auto"` and `routerctl clients` / `--env`
+  commands instead of only pointing at `./routerctl`. In the dashboard, pinning a
+  model opens a **Use this model** panel (`c` reopens it from any tab) that shows
+  the same connection details. `routerctl clients` reports the pinned route, the
+  shell gains `/clients`, and `tests/test_routerctl.py` covers the flow.
 - **`routerctl upgrade`** (`routerctl upgrade [--check]`): fetches the upstream
   remote, fast-forwards only when the tree is clean and the branch has not
   diverged, lists the new commits, rebuilds the engine when its sources changed,
