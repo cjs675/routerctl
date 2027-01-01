@@ -141,7 +141,7 @@ TTY):
 ```
 +--------------------------------------------------------------------------+
 | routerctl   ~~~ live 3D Braille ribbon ~~~                proxy up       |
-|  1 Providers 6   2 Models 66   3 Budgets 8   4 Queue 10    theme Mint   |
+|  1 Providers 6   2 Models 66   3 Budgets 8   4 Queue 10    theme Atelier   |
 +-----------------------------------------+--------------------------------+
 | > alibaba                    5 models   | Provider  alibaba              |
 |   funding   $90 credit - 2027-04-01     | credentials  needs key         |
@@ -179,9 +179,9 @@ SSH-safe, no WebGL or browser runtime.
   provider inspector alongside.
 - **Picker** (`routerctl pick`): Auto/provider list, then a model list with price,
   capability, bucket, prompt-cache rate and flex eligibility in the inspector.
-- **Themes**: nine themes, including light ones for daylight terminals. Press `t`
-  in any screen to cycle and persist the choice, `v` to pause ribbon motion (or
-  set `ROUTERCTL_NO_MOTION=1`). Colour respects `NO_COLOR` (when non-empty), stays
+- **Themes**: six themes -- five low-saturation editorial palettes (dark and
+  light) plus Terminal. Press `t` in any screen to cycle and persist the choice,
+  `v` to pause ribbon motion (or set `ROUTERCTL_NO_MOTION=1`). Colour respects `NO_COLOR` (when non-empty), stays
   clean in pipes, and falls back from truecolor to 256-colour to the basic 16.
 - **Safety**: raw mode and the alternate screen are restored on normal exit,
   `Esc`, `Ctrl-C`, `SIGTERM` and resize; `--color=never`/`--theme` still work.
