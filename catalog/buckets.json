@@ -188,5 +188,12 @@
  ],
  "drain_threshold": 90,
  "bedrock_guardrail_alert_pct": 80,
- "cache_ttl_seconds": 300
+ "cache_ttl_seconds": 300,
+ "queue": {
+  "_comment": "Scheduling for the deferrable-work queue (router queue). The window is in LOCAL time: the engine only has epoch seconds and no timezone database, so local = UTC + utc_offset_hours -- set that or the window is silently UTC. batch work is held until the window opens; a job whose deadline would be missed by waiting is promoted to flex instead. start == end means always open.",
+  "batch_window_start_hour": 22,
+  "batch_window_end_hour": 6,
+  "utc_offset_hours": 0,
+  "deadline_slack_seconds": 1800
+ }
 }
