@@ -79,9 +79,16 @@ terminal.
 | `bedrock` | `bedrock/` | Nova via `us.` inference profile |
 | `alibaba` | `dashscope/` | Qwen only, international endpoint |
 | `gemini` | `vertex_ai/` | route via Vertex so GCP credits apply |
-| `copilot` | `github_copilot/` | disabled — no official API |
+| `azure` | `azure/` | *manual*: enter your deployment name |
+| `copilot` | `github_copilot/` | *manual*: no official API |
 
-!!! warning "Anthropic Claude on Bedrock"
-    Claude is billed through AWS Marketplace and is **not** covered by the \$100
-    free-plan credit, so it lives in its own `bedrock_spend` bucket at
-    $\lambda = 1$.
+Only providers in your [profile](cli.md#which-providers-do-you-have) are ever
+routed to, so the hook cannot pick one you don't have. Providers marked *manual*
+(Azure, Copilot) take their model name from your entry in `catalog/manual.json`
+rather than from a generated catalog.
+
+!!! warning "What the Bedrock credits do *not* cover"
+    Claude **and** OpenAI GPT-5.x/6.x are billed through AWS Marketplace, so they
+    live in their own `bedrock_spend` bucket at $\lambda = 1$ — real money. The
+    credits cover only natively-priced models (Nova, DeepSeek, Qwen, gpt-oss, GLM,
+    Kimi, Mistral, …).
