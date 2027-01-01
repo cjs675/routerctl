@@ -43,6 +43,25 @@ and change nothing about where the work goes. Measured: `router backtest --tier 
 cuts the session policy from \$0.1419 to **\$0.0710** (-50.0%) on the reference
 trace. See [Performance](docs/perf.md#5-batch-flex-scheduling-done).
 
+## The interface
+
+`routerctl` is the control plane, and it is meant to be looked at. Bare `routerctl`
+opens a **board** -- what is running, what each credit has left, what deferring your
+queued work would save -- then drops you into a shell where `:` opens a command
+palette.
+
+```bash
+routerctl theme                 # list themes
+routerctl theme "tokyo night"   # set one; it persists
+routerctl ledger                # budgets as a table, with usage meters
+```
+
+Nine themes ship, including light ones for daylight terminals. Colour is **only
+emitted when it belongs there**: `NO_COLOR` is honoured, a piped stdout is left
+clean (`routerctl doctor > file` writes no escape bytes), and `--color=always`
+overrides both when you want it anyway. The engine stays plain text on purpose --
+it is the scripting surface; the control plane is the human one.
+
 Routing decides *where* a turn goes; it cannot decide *when*. So there is a queue
 for work that can wait:
 
@@ -124,6 +143,7 @@ Change history, the current state of the project and what is left to do:
 
 ```
 routerctl                  control plane (one command)
+py/routerctl/              its presentation layer: theme, render, chrome
 src/core.zig               classifier
 src/catalog.zig            typed catalog + ledger + lambda-set I/O
 src/policy.zig             lambda, effective cost, bars, ranked/pick, rebalance (LP dual)
