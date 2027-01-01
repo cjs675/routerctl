@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+"""
+routerctl - one command to run the whole thing.
+
+  ./routerctl              build, refresh catalog, start the LiteLLM proxy in the
+                           background, then drop you into an interactive shell
+  ./routerctl doctor       check the environment
+  ./routerctl status       is the proxy up?
+  ./routerctl down         stop the proxy
+  ./routerctl <cmd> ...    passthrough to the router binary (head/pick/pool/...)
+
+The proxy is managed here: no second terminal. It is stopped on exit unless you
+pass --keep-alive.
+"""
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+LITELLM_DIR = ROOT / "litellm"
+RUN_DIR = ROOT / ".run"
+PIDFILE = RUN_DIR / "litellm.pid"
+LOGFILE = RUN_DIR / "litellm.log"
+ROUTER_BIN = Path(os.environ.get("ROUTER_BIN", ROOT / "zig-out" / "bin" / "router"))
+HEALTH_PATHS = ("/health/readiness", "/health/liveliness", "/health")
+
+C = {
+    "dim": "\033[2m", "b": "\033[1m", "r": "\033[0m",
+    "cy": "\033[36m", "gr": "\033[32m", "ye": "\033[33m", "re": "\033[31m",
+}
+
+
+def say(msg: str) -> None:
+    print(msg, flush=True)
+
+
+def load_env() -> None:
+    envf = ROOT / ".env"
+    if not envf.exists():
+        return
+    for line in envf.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, _, v = line.partition("=")
+        os.environ.setdefault(k.strip(), v.strip())
+
+
+def host_port() -> tuple[str, int]:
+    return os.environ.get("ROUTER_HOST", "127.0.0.1"), int(os.environ.get("ROUTER_PORT", "4000"))
+
+
+def master_key() -> str:
+    return os.environ.get("LITELLM_MASTER_KEY", "sk-local-dev")
+
+
+# ---------------------------------------------------------------- proxy control
+
+def proxy_pid() -> int | None:
+    if not PIDFILE.exists():
+        return None
+    try:
+        pid = int(PIDFILE.read_text().strip())
+        os.kill(pid, 0)
+        return pid
+    except (ValueError, ProcessLookupError, PermissionError):
+        return None
+
+
+def healthy(timeout: float = 1.0) -> bool:
+    host, port = host_port()
+    for path in HEALTH_PATHS:
+        try:
+            conn = http.client.HTTPConnection(host, port, timeout=timeout)
+            conn.request("GET", path)
+            if conn.getresponse().status < 500:
+                conn.close()
+                return True
+            conn.close()
+        except Exception:
+            continue
+    return False
+
+
+def start_proxy() -> None:
+    if proxy_pid():
+        say(f"{C['gr']}proxy already running{C['r']} (pid {proxy_pid()})")
+        return
+    litellm = os.environ.get("LITELLM_BIN") or shutil.which("litellm")
+    if not litellm:
+        say(f"{C['re']}litellm is not installed.{C['r']}  Install it with:")
+        say(f"  {C['cy']}uv pip install 'litellm[proxy]'{C['r']}   (or: pip install 'litellm[proxy]')")
+        raise SystemExit(2)
+    host, port = host_port()
+    RUN_DIR.mkdir(exist_ok=True)
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(LITELLM_DIR) + os.pathsep + env.get("PYTHONPATH", "")
+    log = open(LOGFILE, "ab", buffering=0)
+    log.write(f"\n=== routerctl start {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())
+    proc = subprocess.Popen(
+        [litellm, "--config", "config.yaml", "--host", host, "--port", str(port)],
+        cwd=str(LITELLM_DIR), env=env, stdout=log, stderr=log, start_new_session=True,
+    )
+    PIDFILE.write_text(str(proc.pid))
+    say(f"{C['gr']}starting proxy{C['r']} pid {proc.pid}  ->  http://{host}:{port}  (log: .run/litellm.log)")
+
+
+def wait_healthy(seconds: float = 40.0) -> bool:
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if healthy():
+            say(f"{C['gr']}proxy healthy{C['r']}")
+            return True
+        if not proxy_pid():
+            say(f"{C['re']}proxy exited during startup - see .run/litellm.log{C['r']}")
+            return False
+        time.sleep(0.5)
+    say(f"{C['ye']}proxy did not report healthy in {seconds:.0f}s (continuing anyway){C['r']}")
+    return False
+
+
+def stop_proxy() -> None:
+    pid = proxy_pid()
+    if not pid:
+        say("proxy not running")
+        PIDFILE.unlink(missing_ok=True)
+        return
+    try:
+        os.killpg(os.getpgid(pid), signal.SIGTERM)
+    except Exception:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except Exception:
+            pass
+    for _ in range(20):
+        try:
+            os.kill(pid, 0)
+            time.sleep(0.2)
+        except ProcessLookupError:
+            break
+    PIDFILE.unlink(missing_ok=True)
+    say(f"{C['gr']}proxy stopped{C['r']}")
+
+
+# ------------------------------------------------------------------- build steps
+
+def ensure_build(force: bool = False) -> None:
+    if ROUTER_BIN.exists() and not force:
+        return
+    if not shutil.which("zig"):
+        say(f"{C['re']}zig not found on PATH{C['r']} - install Zig 0.17+")
+        raise SystemExit(2)
+    say(f"{C['dim']}building router...{C['r']}")
+    subprocess.run(["zig", "build", "-Doptimize=ReleaseSafe"], cwd=str(ROOT), check=True)
+
+
+def ensure_catalog(force: bool = False) -> None:
+    if (ROOT / "catalog" / "models.json").exists() and not force:
+        return
+    say(f"{C['dim']}fetching catalog...{C['r']}")
+    subprocess.run([sys.executable, "tools/build_catalog.py"], cwd=str(ROOT), check=True)
+
+
+def ensure_config(force: bool = False) -> None:
+    cfg = LITELLM_DIR / "config.yaml"
+    models = ROOT / "catalog" / "models.json"
+    if cfg.exists() and not force and models.exists() and cfg.stat().st_mtime >= models.stat().st_mtime:
+        return
+    subprocess.run([sys.executable, "litellm/gen_config.py"], cwd=str(ROOT), check=True)
+
+
+# ------------------------------------------------------------------ router calls
+
+def router(*args: str) -> str:
+    try:
+        p = subprocess.run([str(ROUTER_BIN), *args], capture_output=True, text=True, timeout=10)
+        return p.stdout.strip()
+    except Exception as e:
+        return f"<router error: {e}>"
+
+
+def router_json(*args: str) -> dict:
+    try:
+        return json.loads(router(*args, "--json"))
+    except Exception:
+        return {}
+
+
+# --------------------------------------------------------------------------- chat
+
+def chat(messages: list[dict], stream: bool = True) -> tuple[str | None, str]:
+    host, port = host_port()
+    body = json.dumps({"model": "auto", "messages": messages, "stream": stream})
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {master_key()}"}
+    try:
+        conn = http.client.HTTPConnection(host, port, timeout=300)
+        conn.request("POST", "/v1/chat/completions", body, headers)
+        resp = conn.getresponse()
+    except Exception as e:
+        return None, f"<cannot reach proxy: {e}>"
+
+    if resp.status != 200:
+        return None, f"<HTTP {resp.status}: {resp.read().decode('utf-8', 'replace')[:400]}>"
+
+    if not stream:
+        payload = json.loads(resp.read())
+        model = payload.get("model")
+        text = payload["choices"][0]["message"].get("content", "")
+        return model, text
+
+    model, buf = None, []
+    for raw in resp:
+        line = raw.decode("utf-8", "replace").strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        try:
+            ev = json.loads(data)
+        except Exception:
+            continue
+        if ev.get("model"):
+            model = ev["model"]
+        for ch in ev.get("choices", []):
+            piece = (ch.get("delta") or {}).get("content")
+            if piece:
+                sys.stdout.write(piece)
+                sys.stdout.flush()
+                buf.append(piece)
+    print()
+    return model, "".join(buf)
+
+
+# --------------------------------------------------------------------------- REPL
+
+HELP = f"""{C['b']}commands{C['r']}
+  <text>            chat (routed automatically per task)
+  /head             cheapest model clearing the head bar
+  /pick <task>      classify a task and show the chosen model
+  /pool             best model per task class
+  /ledger           budgets, spend, shadow prices, warnings
+  /rebalance        recompute the LP-dual shadow prices
+  /status           proxy status
+  /reset            clear this conversation
+  /help  /quit      this help / exit"""
+
+
+def repl(keep_alive: bool) -> None:
+    try:
+        import readline  # noqa: F401  (history/editing)
+    except Exception:
+        pass
+
+    state = router_json("head")
+    say("")
+    say(f"{C['cy']}{C['b']}  routerctl{C['r']}  {C['dim']}head:{C['r']} {state.get('ref', '?')}  "
+        f"{C['dim']}bucket:{C['r']} {state.get('bucket', '?')}  {C['dim']}λ:{C['r']} {state.get('lambda', '?')}")
+    say(f"{C['dim']}  type /help for commands, /quit to exit{C['r']}\n")
+
+    history: list[dict] = []
+    shutdown = {"now": False}
+
+    def on_sigint(sig, frame):
+        shutdown["now"] = True
+        print()
+
+    signal.signal(signal.SIGINT, on_sigint)
+
+    while not shutdown["now"]:
+        try:
+            line = input(f"{C['cy']}router> {C['r']}")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        line = line.strip()
+        if not line:
+            continue
+
+        if line in ("/quit", "/exit", "/q"):
+            break
+        if line == "/help":
+            say(HELP)
+            continue
+        if line == "/status":
+            pid = proxy_pid()
+            say(f"proxy: {'up pid ' + str(pid) if pid else 'down'}   http://{host_port()[0]}:{host_port()[1]}   healthy={healthy()}")
+            continue
+        if line == "/reset":
+            history.clear()
+            say("conversation cleared")
+            continue
+        if line == "/rebalance":
+            print(router("rebalance"))
+            continue
+        if line in ("/head", "/pool", "/ledger"):
+            print(router(line[1:]))
+            continue
+        if line.startswith("/pick"):
+            task = line[5:].strip()
+            print(router("pick", task) if task else "usage: /pick <task>")
+            continue
+        if line.startswith("/"):
+            say(f"unknown command {line} - try /help")
+            continue
+
+        history.append({"role": "user", "content": line})
+        model, reply = chat(history)
+        history.append({"role": "assistant", "content": reply})
+        tag = model or "?"
+        warn = ""
+        if model:
+            md = router_json("pick", line)
+            if md.get("warn_level"):
+                warn = f"  {C['ye']}! bucket {md.get('bucket')} at {float(md.get('warn_pct') or 0):.0f}%{C['r']}"
+        say(f"{C['dim']}[{tag}]{C['r']}{warn}")
+
+    if not keep_alive:
+        stop_proxy()
+    say(f"{C['dim']}bye{C['r']}")
+
+
+# ------------------------------------------------------------------------ docs
+
+def serve_docs() -> None:
+    host, port = "127.0.0.1", int(os.environ.get("DOCS_PORT", "8000"))
+    if shutil.which("mkdocs"):
+        cmd = ["mkdocs", "serve", "-a", f"{host}:{port}"]
+    elif shutil.which("uvx"):
+        cmd = ["uvx", "--from", "mkdocs-material", "mkdocs", "serve", "-a", f"{host}:{port}"]
+    else:
+        say(f"{C['re']}mkdocs is not installed.{C['r']}  Either:")
+        say(f"  {C['cy']}uv pip install mkdocs-material{C['r']}   or install uv and re-run")
+        raise SystemExit(2)
+    say(f"{C['dim']}serving docs at{C['r']} http://{host}:{port}")
+    subprocess.run(cmd, cwd=str(ROOT), check=False)
+
+
+# ------------------------------------------------------------------------ doctor
+
+def cmd_doctor() -> int:
+    load_env()
+    rows: list[tuple[str, bool, str]] = []
+    rows.append(("zig 0.17+", bool(shutil.which("zig")), shutil.which("zig") or "not found"))
+    rows.append(("router binary", ROUTER_BIN.exists(), str(ROUTER_BIN)))
+    rows.append(("catalog/models.json", (ROOT / "catalog" / "models.json").exists(),
+                 f"{(ROOT / 'catalog' / 'models.json')}"))
+    rows.append(("litellm config", (LITELLM_DIR / "config.yaml").exists(), str(LITELLM_DIR / "config.yaml")))
+    lit = os.environ.get("LITELLM_BIN") or shutil.which("litellm")
+    rows.append(("litellm installed", bool(lit), lit or "pip install 'litellm[proxy]'"))
+    envf = ROOT / ".env"
+    rows.append((".env", envf.exists(), str(envf) + ("" if envf.exists() else "  (cp litellm/.env.example .env)")))
+    for key in ("OPENROUTER_API_KEY", "DASHSCOPE_API_KEY", "VERTEX_PROJECT", "AWS_REGION"):
+        rows.append((f"  {key}", bool(os.environ.get(key)), "set" if os.environ.get(key) else "unset"))
+    rows.append(("proxy", bool(proxy_pid()) or healthy(), "up" if (proxy_pid() or healthy()) else "down"))
+
+    say(f"\n{C['b']}routerctl doctor{C['r']}")
+    ok = True
+    for name, good, detail in rows:
+        mark = f"{C['gr']}ok {C['r']}" if good else f"{C['ye']}.. {C['r']}"
+        if not good and not name.strip().startswith(("OPENROUTER", "DASHSCOPE", "VERTEX", "AWS")):
+            ok = False
+        say(f"  {mark} {name:<22} {C['dim']}{detail}{C['r']}")
+    say("")
+    return 0 if ok else 1
+
+
+# -------------------------------------------------------------------------- main
+
+PASSTHROUGH = {"head", "pool", "pick", "ledger", "rebalance", "record", "observe"}
+
+
+def main() -> int:
+    load_env()
+    argv = sys.argv[1:]
+
+    if argv and argv[0] in PASSTHROUGH:
+        ensure_build()
+        os.execv(str(ROUTER_BIN), [str(ROUTER_BIN), *argv])
+
+    if argv and argv[0] in ("-v", "--version"):
+        say("routerctl 0.1")
+        return 0
+    if argv and argv[0] in ("-h", "--help"):
+        say(__doc__)
+        return 0
+    if argv and argv[0] == "doctor":
+        return cmd_doctor()
+    if argv and argv[0] == "down":
+        stop_proxy()
+        return 0
+    if argv and argv[0] == "status":
+        pid = proxy_pid()
+        say(f"proxy: {'up pid ' + str(pid) if pid else 'down'}  healthy={healthy()}")
+        return 0
+    if argv and argv[0] == "chat":
+        repl(keep_alive=True)
+        return 0
+    if argv and argv[0] == "docs":
+        serve_docs()
+        return 0
+
+    ap = argparse.ArgumentParser(prog="routerctl", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--build", action="store_true", help="force a rebuild")
+    ap.add_argument("--refresh", action="store_true", help="force a catalog refresh")
+    ap.add_argument("--keep-alive", action="store_true", help="leave the proxy running on exit")
+    ap.add_argument("--no-repl", action="store_true", help="start the proxy and return")
+    ns = ap.parse_args(argv)
+
+    ensure_build(force=ns.build)
+    ensure_catalog(force=ns.refresh)
+    ensure_config(force=ns.refresh)
+    start_proxy()
+    wait_healthy()
+
+    if ns.no_repl:
+        say(f"{C['dim']}proxy is up; stop it with ./routerctl down{C['r']}")
+        return 0
+    repl(keep_alive=ns.keep_alive)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
