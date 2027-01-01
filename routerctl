@@ -6,6 +6,7 @@ routerctl - one command to run the whole thing.
                            background, then drop you into an interactive shell
   routerctl install        put `routerctl` on PATH (run it without ./ )
   routerctl uninstall      remove it from PATH
+  routerctl setup          which providers do you actually have?
   routerctl pick           the model picker (provider -> model -> api key)
   routerctl doctor         check the environment
   routerctl status         is the proxy up?
@@ -252,6 +253,7 @@ def chat(messages: list[dict], stream: bool = True) -> tuple[str | None, str]:
 HELP = f"""{C['b']}commands{C['r']}
   <text>            chat (routed automatically per task)
   /model            open the model picker (provider -> model -> api key)
+  /providers        choose which providers you have
   /unpin            clear the pinned model, back to automatic routing
   /session          show the model this conversation is using
   /new              start a fresh session (drop model affinity)
@@ -322,6 +324,9 @@ def repl(keep_alive: bool) -> None:
                 pass
             say("session cleared - your next message starts on a freshly routed model")
             continue
+        if line == "/providers":
+            cmd_setup([])
+            continue
         if line == "/model":
             cmd_pick([])
             continue
@@ -361,8 +366,227 @@ def repl(keep_alive: bool) -> None:
 
 # ----------------------------------------------------------------------- picker
 
-PROVIDER_ORDER = ["bedrock", "openrouter", "alibaba", "gemini"]
+# Order shown in the UI. Add a provider here and it appears in setup/picker.
+PROVIDER_ORDER = ["bedrock", "openrouter", "alibaba", "gemini", "azure", "copilot"]
 _AWS_OK: bool | None = None
+
+
+def _provider_order(cfgs: dict) -> list[str]:
+    return [p for p in PROVIDER_ORDER if p in cfgs] + [p for p in cfgs if p not in PROVIDER_ORDER]
+
+
+def read_profile() -> list[str] | None:
+    """None means 'no profile' - i.e. every provider."""
+    p = ROOT / "data" / "profile.json"
+    if not p.exists():
+        return None
+    try:
+        return json.loads(p.read_text()).get("providers", [])
+    except Exception:
+        return None
+
+
+def write_profile(provs: list[str]) -> None:
+    (ROOT / "data").mkdir(exist_ok=True)
+    (ROOT / "data" / "profile.json").write_text(
+        json.dumps({"providers": provs, "updated_at": int(time.time())}, indent=1)
+    )
+
+
+def selected(provider: str, profile: list[str] | None) -> bool:
+    return profile is None or provider in profile
+
+
+def funding_note(reg: dict, provider: str) -> str:
+    """One line: what this provider is worth and when it expires."""
+    bits = []
+    for b in reg.get("buckets", []):
+        if b.get("provider") != provider:
+            continue
+        k, g = b.get("kind"), b.get("granted_usd")
+        if k == "cash":
+            bits.append("pay-per-use" if g is None else f"${g:.0f} cash")
+        elif k == "prepaid_credit":
+            s = f"${g:.0f} credit" if g else "credit"
+            if b.get("expires_at"):
+                s += f" · {b['expires_at']}"
+            bits.append(s)
+        elif k == "free_quota":
+            bits.append("free tier")
+        elif k == "subscription":
+            bits.append("subscription")
+    return " / ".join(bits) if bits else "-"
+
+
+def bucket_for(reg: dict, provider: str) -> str:
+    for b in reg.get("buckets", []):
+        if b.get("provider") == provider and b.get("enabled", True) and b.get("kind") != "free_quota":
+            return b["id"]
+    return provider + "_unknown"
+
+
+def add_manual_model(provider: str, cfg: dict, reg: dict) -> str | None:
+    """Azure/Copilot style: no catalog to choose from, so ask for the name."""
+    say(f"\n  {provider}: models are addressed by the name YOU chose (a deployment), "
+        f"so there is no list to pick from.")
+    for env in [cfg.get("api_key_env")] + (["AZURE_API_BASE"] if provider == "azure" else []):
+        if env and not os.environ.get(env):
+            try:
+                val = input(f"  {env} (blank to skip): ").strip()
+            except (EOFError, KeyboardInterrupt):
+                return None
+            if val:
+                set_env_var(env, val)
+                os.environ[env] = val
+    try:
+        ref = input(f"  model or deployment name (e.g. {provider}/my-deployment): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        return None
+    if not ref:
+        return None
+    if "/" not in ref:
+        ref = f"{provider}/{ref}"
+
+    models, _ = load_catalog()
+    if any(m["ref"] == ref for m in models):
+        say(f"  {ref} is already known")
+        return ref
+
+    entry = {
+        "ref": ref, "provider": provider, "id": ref.split("/", 1)[1],
+        "in": 0.0, "out": 0.0, "ctx": 0, "cap": 80,
+        "classes": ["trivial", "code", "hard"], "bucket": bucket_for(reg, provider),
+        "price_known": False, "source": "manual",
+    }
+    # 1) remember it, 2) make it live immediately, 3) teach the proxy about it
+    mp = ROOT / "catalog" / "manual.json"
+    try:
+        manual = json.loads(mp.read_text()) if mp.exists() else {"models": []}
+    except Exception:
+        manual = {"models": []}
+    manual.setdefault("models", []).append(entry)
+    mp.write_text(json.dumps(manual, indent=1))
+
+    cat = ROOT / "catalog" / "models.json"
+    if cat.exists():
+        try:
+            blob = json.loads(cat.read_text())
+            blob["models"].append(entry)
+            cat.write_text(json.dumps(blob, indent=1))
+        except Exception as e:
+            say(f"  {C['ye']}could not update models.json: {e}{C['r']}")
+    subprocess.run([sys.executable, "litellm/gen_config.py"], cwd=str(ROOT),
+                   capture_output=True, text=True)
+    say(f"  {C['gr']}added {ref}{C['r']} (edit catalog/manual.json to tune cap/price)")
+    return ref
+
+
+def _ui_multiselect(title: str, rows: list[tuple[str, str]], footer: str, checked: list[str]) -> list[str] | None:
+    """Space to toggle, a to toggle all, Enter to save."""
+    import curses
+
+    chosen = set(checked)
+    vals = [v for _, v in rows]
+
+    def run(stdscr):
+        try:
+            curses.curs_set(0)
+        except Exception:
+            pass
+        stdscr.keypad(True)  # translate arrow escape sequences into KEY_UP/KEY_DOWN
+        idx, top = 0, 0
+        while True:
+            stdscr.erase()
+            h, w = stdscr.getmaxyx()
+            stdscr.addnstr(0, 0, title.ljust(w - 1), w - 1, curses.A_BOLD)
+            body = max(1, h - 3)
+            if idx < top:
+                top = idx
+            if idx >= top + body:
+                top = idx - body + 1
+            for i in range(body):
+                j = top + i
+                if j >= len(rows):
+                    break
+                label, value = rows[j]
+                box = "[x]" if value in chosen else "[ ]"
+                attr = curses.A_REVERSE if j == idx else curses.A_NORMAL
+                stdscr.addnstr(2 + i, 0, f" {box} {label}".ljust(w - 1), w - 1, attr)
+            stdscr.addnstr(h - 1, 0, footer.ljust(w - 1), w - 1, curses.A_DIM)
+            stdscr.refresh()
+            ch = stdscr.getch()
+            if ch in (curses.KEY_UP, ord("k")):
+                idx -= 1
+            elif ch in (curses.KEY_DOWN, ord("j")):
+                idx += 1
+            elif ch == 27:
+                a = _read_arrow(stdscr)
+                if a == "up":
+                    idx -= 1
+                elif a == "down":
+                    idx += 1
+                else:
+                    return None
+            elif ch == ord(" "):
+                v = vals[idx]
+                chosen.discard(v) if v in chosen else chosen.add(v)
+            elif ch == ord("a"):
+                if all(v in chosen for v in vals):
+                    chosen.clear()
+                else:
+                    chosen.update(vals)
+            elif ch in (curses.KEY_ENTER, 10, 13):
+                return [v for v in vals if v in chosen]  # keep display order
+            elif ch in (27, ord("q")):
+                return None
+
+    return curses.wrapper(run)
+
+
+def cmd_setup(argv: list[str]) -> int:
+    """Which providers do you actually have? Writes data/profile.json."""
+    load_env()
+    models, reg = load_catalog()
+    cfgs = provider_cfgs(reg)
+    order = _provider_order(cfgs)
+
+    rows = []
+    for p in order:
+        c = cfgs[p]
+        mark = "  (manual)" if c.get("manual") else ""
+        rows.append((
+            f"{p:<11} {funding_note(reg, p):<28} {len(models_of(models, p)):>3} models   "
+            f"{provider_hint(c)}{mark}",
+            p,
+        ))
+
+    current = read_profile()
+    if current is None:
+        current = [p for p in order if provider_ready(cfgs[p])]
+
+    if not sys.stdin.isatty():
+        say("not a TTY - edit data/profile.json directly, e.g. {\"providers\": [\"bedrock\"]}")
+        return 2
+
+    sel = _ui_multiselect(
+        "routerctl · which providers do you have?",
+        rows,
+        "[space] toggle   [a] all   [enter] save   [q] cancel",
+        list(current),
+    )
+    if sel is None:
+        say("cancelled")
+        return 1
+
+    write_profile(sel)
+    if not sel:
+        say(f"{C['ye']}no providers selected{C['r']} - routing falls back to all of them")
+    else:
+        say(f"profile saved: {', '.join(sel)}")
+    kept = sum(len(models_of(models, p)) for p in sel)
+    say(f"{C['dim']}models now come only from those providers ({kept} of {len(models)}). "
+        f"Change it any time with: routerctl setup{C['r']}")
+    return 0
 
 
 def load_catalog() -> tuple[list[dict], dict]:
@@ -397,7 +621,9 @@ def provider_ready(cfg: dict) -> bool:
 def provider_hint(cfg: dict) -> str:
     if cfg.get("auth") == "aws-iam":
         return "aws ok" if aws_ok() else "run: aws login"
-    env = cfg.get("api_key_env") or "-"
+    env = cfg.get("api_key_env")
+    if not env:
+        return "manual entry"
     return f"{env} set" if os.environ.get(env) else f"needs {env}"
 
 
@@ -468,8 +694,26 @@ def ensure_key(provider: str, cfg: dict, interactive: bool = True, provided: str
     return True
 
 
-def _ui_select(title: str, rows: list[tuple[str, str]], footer: str) -> str | None:
-    """Arrow-key list with incremental type-to-filter. Returns the row value."""
+def _read_arrow(stdscr) -> str | None:
+    """Decode an ESC-prefixed arrow sequence that terminfo did not translate.
+    Returns 'up' / 'down', or None if it was a bare ESC (cancel)."""
+    import curses
+
+    stdscr.timeout(30)
+    try:
+        b1 = stdscr.getch()
+        b2 = stdscr.getch()
+    finally:
+        stdscr.timeout(-1)
+    if b1 == ord("[") and b2 in (ord("A"), ord("B")):
+        return "up" if b2 == ord("A") else "down"
+    return None
+
+
+def _ui_select(title: str, rows: list[tuple[str, str]], footer: str,
+               dim: set[str] | None = None, on_space=None) -> str | None:
+    """Arrow-key list with type-to-filter. `dim` values render greyed out;
+    if `on_space` is given, space toggles that row."""
     import curses
 
     def run(stdscr):
@@ -477,6 +721,7 @@ def _ui_select(title: str, rows: list[tuple[str, str]], footer: str) -> str | No
             curses.curs_set(0)
         except Exception:
             pass
+        stdscr.keypad(True)  # translate arrow escape sequences into KEY_UP/KEY_DOWN
         idx, top, query = 0, 0, ""
         while True:
             view = [r for r in rows if query.lower() in r[0].lower()] if query else rows
@@ -497,8 +742,14 @@ def _ui_select(title: str, rows: list[tuple[str, str]], footer: str) -> str | No
                 j = top + i
                 if j >= len(view):
                     break
-                attr = curses.A_REVERSE if j == idx else curses.A_NORMAL
-                stdscr.addnstr(2 + i, 0, " " + view[j][0].ljust(w - 2), w - 1, attr)
+                label, value = view[j][0], view[j][1]
+                if j == idx:
+                    attr = curses.A_REVERSE
+                elif dim and value in dim:
+                    attr = curses.A_DIM
+                else:
+                    attr = curses.A_NORMAL
+                stdscr.addnstr(2 + i, 0, " " + label.ljust(w - 2), w - 1, attr)
             stdscr.addnstr(h - 1, 0, footer.ljust(w - 1), w - 1, curses.A_DIM)
             stdscr.refresh()
             ch = stdscr.getch()
@@ -506,10 +757,20 @@ def _ui_select(title: str, rows: list[tuple[str, str]], footer: str) -> str | No
                 idx -= 1
             elif ch in (curses.KEY_DOWN, ord("j")):
                 idx += 1
+            elif ch == 27:
+                a = _read_arrow(stdscr)
+                if a == "up":
+                    idx -= 1
+                elif a == "down":
+                    idx += 1
+                else:
+                    return None
             elif ch in (curses.KEY_ENTER, 10, 13):
                 return view[idx][1]
-            elif ch in (27, ord("q")):
+            elif ch == ord("q"):
                 return None
+            elif ch == ord(" ") and on_space is not None:
+                on_space(view[idx][1])
             elif ch in (curses.KEY_BACKSPACE, 127, 8):
                 query, idx = query[:-1], 0
             elif 32 <= ch < 127:
@@ -525,10 +786,15 @@ def cmd_pick(args: list[str]) -> int:
     order = [p for p in PROVIDER_ORDER if p in cfgs] + [p for p in cfgs if p not in PROVIDER_ORDER]
 
     if "--list" in args:
+        prof = read_profile()
         for p in order:
-            say(f"\n{C['b']}{p}{C['r']}  {C['dim']}{provider_hint(cfgs[p])}{C['r']}")
+            if not selected(p, prof):
+                continue  # only the providers you chose
+            say(f"\n{C['b']}{p}{C['r']}  {C['dim']}{funding_note(reg, p)}   {provider_hint(cfgs[p])}{C['r']}")
             for m in models_of(models, p):
                 say(f"  {m['ref']:<46} cap {m['cap']:<3} ${m['in']:>5.2f}/${m['out']:>5.2f}  {m['bucket']}")
+        if prof is not None:
+            say(f"\n{C['dim']}profile: {', '.join(prof) or 'none'}   (routerctl setup to change){C['r']}")
         return 0
 
     if "--auto" in args:
@@ -547,27 +813,74 @@ def cmd_pick(args: list[str]) -> int:
             say("not a TTY - use `routerctl pick --list` or `routerctl pick --select <ref>`")
             return 2
         pin = read_pin()
-        rows = [("✨ Auto - let the router choose", "__auto__")]
-        for p in order:
-            mark = "   <- pinned" if pin.startswith(p + "/") else ""
-            n = len(models_of(models, p))
-            rows.append((f"{p:<12} {n:>3} models   {provider_hint(cfgs[p])}{mark}", p))
-        picked = _ui_select("routerctl · pick a provider", rows,
-                            "[↑/↓] move   [enter] open   [type] filter   [q] cancel")
+        dim: set[str] = set()
+
+        def build_rows() -> list[tuple[str, str]]:
+            prof = read_profile()
+            dim.clear()
+            out = [("✨ Auto - let the router choose", "__auto__")]
+            for p in order:
+                ok = selected(p, prof)
+                if not ok:
+                    dim.add(p)
+                marks = []
+                if pin.startswith(p + "/"):
+                    marks.append("<- pinned")
+                if not ok:
+                    marks.append("(not selected)")
+                if cfgs[p].get("manual"):
+                    marks.append("manual")
+                suffix = ("   " + "  ".join(marks)) if marks else ""
+                n = len(models_of(models, p))
+                out.append((
+                    f"{p:<11} {funding_note(reg, p):<28} {n:>3} models   "
+                    f"{provider_hint(cfgs[p])}{suffix}",
+                    p,
+                ))
+            out.append(("＋ add / remove providers…", "__setup__"))
+            return out
+
+        rows = build_rows()
+
+        def toggle_space(value: str) -> None:
+            if value in ("__auto__", "__setup__"):
+                return
+            prof = read_profile()
+            cur = _provider_order(cfgs) if prof is None else list(prof)
+            cur = [x for x in cur if x != value] if value in cur else cur + [value]
+            write_profile([x for x in _provider_order(cfgs) if x in cur])
+            rows[:] = build_rows()
+
+        picked = _ui_select(
+            "routerctl · pick a provider", rows,
+            "[↑/↓] move  [space] enable/disable  [enter] open  [type] filter  [q] cancel",
+            dim=dim, on_space=toggle_space,
+        )
         if picked is None:
             return 1
         if picked == "__auto__":
             write_pin("", "")
             say("auto-routing enabled")
             return 0
-        mrows = [
-            (f"{m['ref']:<46} cap {m['cap']:<3} ${m['in']:>5.2f}/${m['out']:>5.2f}", m["ref"])
-            for m in models_of(models, picked)
-        ]
-        ref = _ui_select(f"routerctl · {picked} · pick a model", mrows,
-                         "[↑/↓] move   [enter] select   [type] filter   [q] back")
-        if ref is None:
+        if picked == "__setup__":
+            return cmd_setup([])
+        if not selected(picked, read_profile()):
+            say(f"  {picked} is not selected - press [space] on it, or run: routerctl setup")
             return 1
+
+        if cfgs[picked].get("manual"):
+            ref = add_manual_model(picked, cfgs[picked], reg)
+            if ref is None:
+                return 1
+        else:
+            mrows = [
+                (f"{m['ref']:<46} cap {m['cap']:<3} ${m['in']:>5.2f}/${m['out']:>5.2f}", m["ref"])
+                for m in models_of(models, picked)
+            ]
+            ref = _ui_select(f"routerctl · {picked} · pick a model", mrows,
+                             "[↑/↓] move   [enter] select   [type] filter   [q] back")
+            if ref is None:
+                return 1
 
     provider = ref.split("/", 1)[0]
     cfg = cfgs.get(provider)
@@ -710,6 +1023,8 @@ def main() -> int:
 
     if argv and argv[0] == "pick":
         return cmd_pick(argv[1:])
+    if argv and argv[0] == "setup":
+        return cmd_setup(argv[1:])
 
     if argv and argv[0] in PASSTHROUGH:
         ensure_build()
@@ -753,10 +1068,14 @@ def main() -> int:
     ensure_catalog(force=ns.refresh)
     ensure_config(force=ns.refresh)
 
-    if not ns.no_repl and sys.stdin.isatty() and not any_provider_ready():
-        say(f"{C['ye']}no provider credentials found{C['r']} - let's pick a model")
-        say(f"{C['dim']}(re-run any time with: ./routerctl pick){C['r']}")
-        cmd_pick([])
+    if not ns.no_repl and sys.stdin.isatty():
+        if read_profile() is None:
+            say(f"{C['ye']}first run{C['r']} - tell me which providers you actually have")
+            cmd_setup([])
+        elif not any_provider_ready():
+            say(f"{C['ye']}no provider credentials found{C['r']} - let's pick a model")
+            say(f"{C['dim']}(re-run any time with: routerctl pick){C['r']}")
+            cmd_pick([])
 
     start_proxy()
     wait_healthy()
