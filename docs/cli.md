@@ -68,7 +68,7 @@ needs no external runtime.
 ```
 +--------------------------------------------------------------------------+
 | routerctl   ~~~ live 3D Braille ribbon ~~~                proxy up       |
-|  1 Providers 6   2 Models 66   3 Budgets 8   4 Queue 10    theme Mint   |
+|  1 Providers 6   2 Models 66   3 Budgets 8   4 Queue 10    theme Atelier   |
 +-----------------------------------------+--------------------------------+
 | > alibaba                    5 models   | Provider  alibaba              |
 |   funding   $90 credit - 2027-04-01     | credentials  needs key         |
@@ -119,7 +119,7 @@ State --------------------------------------------------------------------------
   proxy         up
   daemon        up
   session       bedrock/qwen.qwen3-235b-a22b-2507-v1:0
-  theme         Mint  (routerctl theme <name>)
+  theme         Atelier  (routerctl theme <name>)
 
 Budgets                                                            8 bucket(s)
   bucket           kind                       spent       left  usage         lambda
@@ -133,13 +133,15 @@ one command matches, and `:` alone lists everything with descriptions.
 
 ### Themes
 
-Nine themes ship: Mint (default), Tokyo Night, Catppuccin Mocha, Dracula, Nord,
-Gruvbox Dark, Solarized Light, GitHub Light and Terminal. They are ported from
-[jobctl](https://docs.jobctl.systems) so the two tools look like siblings.
+Six themes ship: five low-saturation editorial palettes -- Atelier (default),
+Gallery and Botanica in dark, Maison and Studio in light -- plus Terminal, which
+inherits your terminal colours. The palettes use warm neutrals and one restrained
+accent each instead of neon, and every text role clears 4.5:1 contrast on both
+the background and the selection wash.
 
 ```
 routerctl theme                 # list, with colour swatches
-routerctl theme "tokyo night"   # set and persist to ~/.config/routerctl/theme
+routerctl theme "maison"        # set and persist to ~/.config/routerctl/theme
 ```
 
 The choice is written atomically, so a half-written file can never break the tool.
