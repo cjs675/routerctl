@@ -34,7 +34,21 @@ price: `router pick "<task>" --tier flex`. The discount is applied *per provider
 because a multiplier applied to every provider would scale all candidates equally
 and change nothing about where the work goes. Measured: `router backtest --tier flex`
 cuts the session policy from \$0.1419 to **\$0.0710** (-50.0%) on the reference
-trace. See [Performance](docs/perf.md#5-batch-flex-scheduling-routing-half-done).
+trace. See [Performance](docs/perf.md#5-batch-flex-scheduling-done).
+
+Routing decides *where* a turn goes; it cannot decide *when*. So there is a queue
+for work that can wait:
+
+```bash
+router queue add "summarise every open issue" --tier batch   # held until off-peak
+router queue list                                            # deferring saves $0.070970
+python3 tools/queue_run.py --dry-run                         # then drain it
+```
+
+`batch` jobs wait for the off-peak window (configurable, local time) and are
+promoted out of it if a deadline would otherwise be missed -- a deadline beats a
+discount. `flex` jobs are never held. Dispatching is a command you supply, so the
+engine stays transport-free.
 
 ## Get started
 
@@ -110,7 +124,9 @@ src/main.zig               CLI
 src/decide.zig             the pick decision, shared by the CLI and the daemon
 src/serve.zig              daemon serving the hook over a Unix socket
 src/backtest.zig           replay a trace under each policy and compare
+src/queue.zig              deferrable-work queue: the time-shifting scheduler
 tools/build_catalog.py     catalog generator (live sources)
+tools/queue_run.py         dispatch the queue, then close each job
 bench/hotpath.py           hot-path micro-benchmark
 bench/trace.py             reproducible synthetic demand trace for the backtest
 litellm/                   config generator + callbacks + run script
@@ -122,7 +138,7 @@ data/*.json, *.ndjson      runtime state: profile, pin, session, log + snapshot 
 ## Tests
 
 ```bash
-zig build test        # 38 passing
+zig build test        # 49 passing
 ```
 
 Policy numbers (the backtest) are reproducible from a clean checkout:
@@ -132,4 +148,12 @@ zig build -Doptimize=ReleaseSafe
 python3 bench/trace.py        # write the synthetic demand trace
 router backtest               # interactive (standard) tier
 router backtest --tier flex   # deferrable tier
+```
+
+The deferrable queue is reproducible the same way:
+
+```bash
+python3 bench/trace.py --queue   # queue the same work as batch jobs
+router queue list                # held, with the projected saving
+python3 tools/queue_run.py --dry-run
 ```
