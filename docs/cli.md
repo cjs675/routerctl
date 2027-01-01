@@ -9,21 +9,70 @@ The one command you need.
 ```bash
 ./routerctl install             # one-time: put `routerctl` and `router` on PATH
                                 # (both then work from any directory)
-routerctl                       # build + refresh + start proxy + shell
+routerctl                       # build + refresh + start proxy + board + shell
 routerctl setup                 # which providers do you actually have?
 routerctl pick                  # the model picker (provider -> model -> api key)
 routerctl clients               # point opencode / codex / etc at the proxy
 routerctl unpin                 # drop a pinned model, back to automatic routing
 routerctl doctor                # check the environment
-routerctl status                # proxy up/down + health
+routerctl status                # proxy / daemon / litellm state
+routerctl ledger                # budgets as a table, with usage meters
+routerctl theme [name]          # list themes, or set one (persisted)
 routerctl down                  # stop the proxy
 routerctl chat                  # shell only (assume the proxy is up)
-routerctl head | pool | ledger | rebalance   # passthrough to router
+routerctl head | pool | rebalance            # passthrough to router
 routerctl backtest | queue | profile | session   # ... and the rest of the engine
 ```
 
 Flags: `--build` (force a rebuild), `--refresh` (force a catalog refresh),
-`--keep-alive` (leave the proxy running on exit), `--no-repl`.
+`--keep-alive` (leave the proxy running on exit), `--no-repl` (start everything,
+show the board, return).
+
+Global flags, before the command:
+
+| flag | effect |
+|---|---|
+| `--color auto\|always\|never` | `auto` (default) colours only a TTY and honours `NO_COLOR`; `always` forces it, `never` forbids it |
+| `--theme <name>` | use a theme for this run only, without saving it |
+
+### The board and the shell
+
+Bare `routerctl` starts everything and shows a **board** rather than dropping you
+into a prompt cold:
+
+```
+  [routerctl] spend-aware, expiry-first model router  0.1
+
+State --------------------------------------------------------------------------
+  proxy         up
+  daemon        up
+  session       bedrock/qwen.qwen3-235b-a22b-2507-v1:0
+  theme         Mint  (routerctl theme <name>)
+
+Budgets                                                            8 bucket(s)
+  bucket           kind                       spent       left  usage         lambda
+  openrouter_cash  cash              $0.0000 / 4.00      $4.00  [----------]    1.00
+  bedrock_credit   prepaid_credit  $0.0000 / 100.00    $100.00  [----------]    0.00
+  bedrock_spend    cash                     $0.0000  unmetered  -               1.00
+```
+
+In the shell, `:` opens the **command palette**: `:led` runs `/ledger` when only
+one command matches, and `:` alone lists everything with descriptions.
+
+### Themes
+
+Nine themes ship: Mint (default), Tokyo Night, Catppuccin Mocha, Dracula, Nord,
+Gruvbox Dark, Solarized Light, GitHub Light and Terminal. They are ported from
+[jobctl](https://docs.jobctl.systems) so the two tools look like siblings.
+
+```
+routerctl theme                 # list, with colour swatches
+routerctl theme "tokyo night"   # set and persist to ~/.config/routerctl/theme
+```
+
+The choice is written atomically, so a half-written file can never break the tool.
+Truecolor is used when the terminal advertises it, with a 256-colour and then a
+basic-16 fallback, so a theme still reads on a limited terminal.
 
 ### Which providers do you have?
 
