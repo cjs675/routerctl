@@ -56,8 +56,8 @@ def role_rgb(theme, role: str, fallback: RGB = (128, 128, 128)) -> RGB:
 def logo_lines(width: int, theme) -> list[tuple[str, RGB]]:
     """Return (row_text, rgb) pairs for the gradient wordmark that fits `width`."""
     rows = LOGO_WIDE_ROWS if width >= 40 else LOGO_ROWS
-    accent = role_rgb(theme, "accent", (103, 232, 195))
-    info = role_rgb(theme, "info", (138, 203, 255))
+    accent = role_rgb(theme, "accent", (201, 154, 118))
+    info = role_rgb(theme, "info", (147, 167, 176))
     n = max(1, len(rows) - 1)
     return [(row, blend(accent, info, i / n)) for i, row in enumerate(rows)]
 
@@ -81,9 +81,9 @@ def render_ribbon(
     mid = (height * 4 - 1) * 0.5
     max_dot = height * 4 - 1
 
-    c_border = role_rgb(theme, "border", (61, 76, 96))
-    c_info = role_rgb(theme, "info", (138, 203, 255))
-    c_accent = role_rgb(theme, "accent", (103, 232, 195))
+    c_border = role_rgb(theme, "border", (57, 65, 59))
+    c_info = role_rgb(theme, "info", (147, 167, 176))
+    c_accent = role_rgb(theme, "accent", (201, 154, 118))
     c_signal = role_rgb(theme, signal_role) if signal_role else None
 
     grid: list[list[tuple[str, RGB] | None]] = [[None] * width for _ in range(height)]
@@ -123,7 +123,7 @@ def render_ribbon(
         mix_k = round(((1.0 + math.cos(u_col * 6.0 - phase)) * 5.0)) / 10.0
         hue = blend(c_info, c_accent, mix_k)
         pulse_base = max(0.0, math.cos(u_col * 9.0 - phase * 2.4))
-        pulse = pulse_base ** 8
+        pulse = pulse_base ** 10
 
         if c_signal is not None:
             front = max(0.0, math.cos(u_col * 6.0 + phase * 2.0)) ** 3
@@ -133,7 +133,7 @@ def render_ribbon(
             d = col_dots[y]
             if d == 0:
                 continue
-            light = min(1.0, col_light[y] + 0.35 * pulse) * fade
+            light = min(1.0, col_light[y] + 0.22 * pulse) * fade
             quant = round(math.sqrt(max(0.0, light)) * 12.0) / 12.0
             color = blend(c_border, hue, quant)
             grid[y][x] = (chr(0x2800 + d), color)
