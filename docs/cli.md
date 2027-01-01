@@ -56,6 +56,8 @@ Non-interactive / scriptable:
 | `<text>` | chat — routed automatically per task |
 | `/model` | open the model picker (provider → model → api key) |
 | `/unpin` | clear the pinned model, back to automatic routing |
+| `/session` | show the model this conversation is using |
+| `/new` | start a fresh session (drop model affinity) |
 | `/head` | cheapest model clearing the head bar |
 | `/pick <task>` | classify a task and show the chosen model |
 | `/pool` | best model per task class |
@@ -69,10 +71,12 @@ Non-interactive / scriptable:
 
 ```bash
 router head                     # cheapest model clearing the head bar
-router pick "<task>" [--json]   # classify, then pick  (--est-in / --est-out)
+router pick "<task>" [--json]   # classify, then pick  (--est-in / --est-out / --auto / --fresh)
 router pool                     # best 3 models per task class
 router ledger                   # budgets, spend, λ, warnings  ([dual] or [heur])
 router rebalance                # solve the LP dual → shadow prices
+router session                  # show the active model (session affinity)
+router newsession               # forget the session; next pick starts fresh
 router pin <provider>/<model>   # force one model (overrides cost routing)
 router unpin                    # clear the pin, back to automatic routing
 router record  --bucket B --model M --class C --in N --out N [--cost USD]
