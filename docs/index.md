@@ -6,7 +6,7 @@ capable) for planning turns — across OpenRouter, Bedrock, Alibaba (Qwen),
 Vertex/Gemini and Copilot.
 
 ```bash
-./routerctl          # build + start the proxy + interactive shell, all in one
+routerctl          # build + start the proxy + interactive shell, all in one
 ```
 
 !!! abstract "The idea in one line"
@@ -62,15 +62,18 @@ you — and it is computed, not guessed. See [Design](design.md) for the derivat
 
 ```bash
 # 1. prerequisites
+git clone https://github.com/cjs675/routerctl && cd routerctl
 zig --version                       # 0.17+
 uv pip install "litellm[proxy]"     # or: pip install "litellm[proxy]"
 
-# 2. keys
-cp litellm/.env.example .env        # fill in at least one provider
+# 2. one-time: put it on PATH
+./routerctl install
 
-# 3. go
-./routerctl                         # build + proxy + shell
+# 3. go - from anywhere
+routerctl                           # build + proxy + shell
 ```
+
+No key yet? The picker opens on first run.
 
 You should see something like:
 
@@ -84,7 +87,7 @@ router> refactor the caching layer
 The first message is routed by class; `/ledger` shows the spend, `/rebalance`
 recomputes the shadow prices, `/head` shows the leader.
 
-`./routerctl doctor` tells you exactly what's missing.
+`routerctl doctor` tells you exactly what's missing.
 
 ## Where to next
 
