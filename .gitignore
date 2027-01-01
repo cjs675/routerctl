@@ -17,7 +17,9 @@ catalog/.bedrock-prices.json
 .env.*
 !litellm/.env.example
 
-# Misnamed compiled artifact that was accidentally committed
+# Misnamed compiled artifact (a Mach-O binary, not TypeScript) that was
+# accidentally committed, untracked in 11a1c74 and deleted from disk. Kept here so
+# a stray rebuild cannot add it back.
 cli.ts
 
 # OS
