@@ -54,6 +54,8 @@ No key yet? `routerctl` first asks which providers you have, then opens the pick
 Restarting from cold? `routerctl` builds, refreshes the catalog, starts the
 proxy in the background, and drops you into a shell — no second terminal.
 
+Point your editor at it with `routerctl clients`.
+
 ## Docs
 
 Full design, the routing LP and its dual, and the command reference:
@@ -80,5 +82,5 @@ data/*.json                runtime state: profile, pin, session, ledger, lambdas
 ## Tests
 
 ```bash
-zig build test        # 11 passing
+zig build test        # 20 passing
 ```
