@@ -187,7 +187,53 @@ protect a warm prefix. For $t \ne \text{standard}$ it does not: a batch job is n
 conversation, there is no warm cache to defend, and holding affinity would stop the
 router ever reaching the cheaper tier. Swap reason `deferred`.
 
-## 6. Functions
+## 6. The deferrable queue: *when* to spend
+
+Section 5 decides *where* a turn goes. It cannot decide *when*, and for deferrable
+work the when is the whole saving. `router queue` is that half: a durable
+append-only queue (`data/queue.ndjson`, the same lock-and-fold design as the spend
+ledger) plus a pure scheduling policy in `src/queue.zig`.
+
+A job carries the tier it was deferred to and an optional deadline. The policy is a
+single function, `routeFor(job, now, cfg)`:
+
+$$
+\text{tier} =
+\begin{cases}
+t_{\text{job}} & t_{\text{job}} \in \{\text{standard}, \text{flex}\} \\[2pt]
+\text{batch} & t_{\text{job}} = \text{batch} \ \wedge\ \text{inWindow}(now) \\[2pt]
+\text{flex} & t_{\text{job}} = \text{batch} \ \wedge\ \text{urgent}(job, now) \\[2pt]
+\text{hold} & \text{otherwise}
+\end{cases}
+$$
+
+with the window in **local** hours (UTC + `utc_offset_hours`; the engine has no
+timezone database) and urgency defined by head-room:
+
+$$
+\text{urgent}(job, now) \iff
+now + \underbrace{\text{secondsUntilWindow}(now)}_{\text{wait}} + \text{slack}
+\ge \text{deadline}
+$$
+
+That last inequality is the only interesting line here, and it is the same idea as
+expiry-first one level up: **a deadline beats a discount.** Waiting for a window
+only pays if the result still lands in time, so a job that cannot afford the wait is
+promoted to a tier that runs immediately. Half price on work that arrives too late
+is not a saving.
+
+`plan()` then prices both sides with the real `policy.pick`: the deferred pick (best
+model at the tier it will run at) against the interactive pick (best model at
+standard prices). The difference is the saving, so `router queue list` reports a
+number computed the same way the router routes, not a second estimate.
+
+**Job ids are assigned under the append lock**, not by the caller. Ids derived from
+the task text collide when the same text is queued twice in the same second, and a
+duplicate id makes the fold apply one job's state to another -- which is exactly how
+a 10-job bulk submit first showed up as 3 jobs. Each append adds one line, so the
+line count is a sequence number that is unique for as long as the lock is held.
+
+## 7. Functions
 
 | function | file | what |
 |---|---|---|
@@ -204,8 +250,14 @@ router ever reaching the cheaper tier. Swap reason `deferred`.
 | `pick(...) -> ?Choice` | `src/policy.zig` | `ranked()[0]` |
 | `rebalance(...) -> RebReport` | `src/policy.zig` | dual ascent -> $\pi$ |
 | `utilization(...)`, `warnLevel(...)` | `src/policy.zig` | quota meter + warnings |
+| `routeFor(job, now, cfg) -> ?Route` | `src/queue.zig` | which tier a queued job runs at, or hold |
+| `inWindow(...)`, `secondsUntilWindow(...)` | `src/queue.zig` | the off-peak window, in local hours |
+| `urgent(job, now, cfg) -> bool` | `src/queue.zig` | whether waiting would eat the deadline |
+| `plan(...) -> Plan` | `src/queue.zig` | what may be dispatched now, and what it saves |
+| `addJob(...) -> []const u8` | `src/queue.zig` | append a job, assigning its id under the lock |
+| `load(...) -> []Job` | `src/queue.zig` | fold the queue log into the current view |
 
-## 7. Session affinity and graceful swap
+## 8. Session affinity and graceful swap
 
 A stateless API sends the whole conversation on every request, so *every request
 is a turn boundary* -- a swap between turns is seamless because the history is
@@ -250,7 +302,7 @@ Provider rate-limit headers (`X-RateLimit-Remaining`, `-Reset`) are observed
 after each call and stored in the ledger, which is what makes utilisation -- and
 therefore `draining` -- trustworthy for request-limited buckets.
 
-## 8. Types and purity
+## 9. Types and purity
 
 The policy layer is deliberately pure: total functions over immutable inputs
 (`models`, `registry`, `ledger`, `clock`), no globals, no IO, no allocation in the
