@@ -64,6 +64,9 @@ Full design, the routing LP and its dual, and the command reference:
 
 Prefer them locally: `routerctl docs`.
 
+Hot-path numbers and the optimisation roadmap live in
+[`docs/perf.md`](docs/perf.md); measure them yourself with `python3 bench/hotpath.py`.
+
 ## Layout
 
 ```
@@ -73,6 +76,7 @@ src/catalog.zig            typed catalog + ledger + lambda-set I/O
 src/policy.zig             λ, effective cost, bars, ranked/pick, rebalance (LP dual)
 src/main.zig               CLI
 tools/build_catalog.py     catalog generator (live sources)
+bench/hotpath.py           hot-path micro-benchmark
 litellm/                   config generator + callbacks + run script
 catalog/*.json             quality (curated) · buckets (curated) · models (generated) · manual (yours)
 docs/                      the docs site (MkDocs Material)
