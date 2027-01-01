@@ -182,10 +182,11 @@ into a decision: a flex-capable model can now overtake a cheaper rival that has 
 flex tier, and a provider without the tier is never discounted. The trap is pinned
 by a test (`a global tier multiplier cannot change the ranking`).
 
-**Deferrable work drops affinity.** `planTurn` normally keeps the session model to
-protect a warm prefix. For $t \ne \text{standard}$ it does not: a batch job is not a
-conversation, there is no warm cache to defend, and holding affinity would stop the
-router ever reaching the cheaper tier. Swap reason `deferred`.
+**Deferrable work drops the session entirely.** `planTurn` normally weighs staying
+against moving (see section 8); for $t \ne \text{standard}$ it does not even ask. A
+batch job is not a conversation, there is no warm cache to defend, and keeping the
+session model would stop the router ever reaching the cheaper tier. Swap reason
+`deferred`.
 
 ## 6. The deferrable queue: *when* to spend
 
@@ -257,28 +258,41 @@ line count is a sequence number that is unique for as long as the lock is held.
 | `addJob(...) -> []const u8` | `src/queue.zig` | append a job, assigning its id under the lock |
 | `load(...) -> []Job` | `src/queue.zig` | fold the queue log into the current view |
 
-## 8. Session affinity and graceful swap
+## 8. The session: cheapest wins, with a cache exemption
 
 A stateless API sends the whole conversation on every request, so *every request
 is a turn boundary* -- a swap between turns is seamless because the history is
-resent. The risk is the opposite: swapping **too eagerly** churns models
-mid-conversation. So the router holds a **session**.
+resent. `data/session.json` records the model in use, and `planTurn` decides
+whether to stay on it.
 
-`data/session.json` records the model in use. `planTurn` then decides:
+**The default is the cheapest candidate. There is no loyalty to the session
+model.** Staying is right only when it is genuinely cheaper, and there are exactly
+two reasons it can be:
+
+1. **The prefix is already warm.** A cache read is cheaper than re-prefilling, so
+   the session model's next turn is priced at `cache_read` while any rival must pay
+   for the whole prompt again. This is the `cache_value` comparison.
+2. **The session model is simply the cheapest anyway** -- in which case there is
+   nothing to decide.
+
+For a model that does not cache, both sides of that comparison are full price, so
+it reduces to a plain price comparison and the cheapest candidate wins. A credit
+that has started to drain is the case that matters: `lambda` rises toward 1, the
+session model stops being free, and holding it out of habit spends money that did
+not need spending.
 
 $$
 \text{action} =
 \begin{cases}
-\textbf{keep} & \text{current model is viable and } \mathrm{util}_j < \theta_{\text{drain}}\\[2pt]
+\textbf{keep} & \text{viable, } \mathrm{util}_j < \theta_{\text{drain}},\ \text{and }
+   \text{cost}(\text{session, warm}) \le \text{cost}(\text{best rival, cold})\\[2pt]
 \textbf{swap} & \text{otherwise: take the best model that clears the bar}
 \end{cases}
 $$
 
 with $\theta_{\text{drain}} = 90\%$ (`drain_threshold`). Warnings fire at the
 `warn_thresholds` crossings (50 / 75 / 85 %) so you see a limit coming before it
-bites. Session affinity means the router will *not* switch to a cheaper model
-just because one appears -- it switches only when the current one is about to run
-out.
+bites.
 
 | swap reason | meaning |
 |---|---|
@@ -289,14 +303,20 @@ out.
 | `unavailable` | current model is gone from the catalog |
 | `cache_cold` | session was idle longer than the prompt cache survives |
 | `cache_value` | a cold rival is cheaper even after paying to re-prefill it |
+| `cheaper` | no cache to protect, and a rival is simply cheaper |
 | `deferred` | the turn is deferrable, so affinity was dropped to reach the tier |
+
+**The honest caveat:** for a model with no prompt cache there is no hysteresis, so
+a rival that is cheaper by a hair wins. Prices are static, so this does not
+thrash, but it does mean the router will happily move for a rounding difference.
+A minimum-saving threshold would fix that if it ever matters; it is not in.
 
 Two safety properties:
 
 - **Never fail a turn.** If nothing else clears the bar, the router *keeps* the
   current model rather than returning nothing.
 - **A pin beats the session.** A user-chosen model (see [CLI](cli.md#picking-a-model))
-  is honoured ahead of affinity, and still falls back if its budget is exhausted.
+  is honoured ahead of the session, and still falls back if its budget is exhausted.
 
 Provider rate-limit headers (`X-RateLimit-Remaining`, `-Reset`) are observed
 after each call and stored in the ledger, which is what makes utilisation -- and
