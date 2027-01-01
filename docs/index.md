@@ -48,7 +48,17 @@ provider that really offers the tier is discounted, which is what lets a
 flex-capable model overtake a cheaper rival that has no flex tier. Measured on the
 reference trace: the session policy goes from \$0.1419 to **\$0.0710**, and the two
 `hard` turns change provider rather than just getting cheaper. See
-[Performance](perf.md#5-batch-flex-scheduling-routing-half-done).
+[Performance](perf.md#5-batch-flex-scheduling-done).
+
+Routing decides *where*; it cannot decide *when*, and for deferrable work the when
+is the saving. `router queue` is that half -- hold the work, release it into the
+window, and promote it out again if a deadline would otherwise be missed:
+
+```bash
+router queue add "summarise every open issue" --tier batch
+router queue list                     # held: deferring saves $0.070970
+python3 tools/queue_run.py --dry-run   # then drain it
+```
 
 ## Architecture
 
