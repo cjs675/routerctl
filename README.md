@@ -36,7 +36,7 @@ uv pip install "litellm[proxy]"     # the transport
 routerctl                           # build + proxy + shell, from anywhere
 ```
 
-No key yet? `routerctl` opens the model picker on first run.
+No key yet? `routerctl` first asks which providers you have, then opens the picker.
 
 `routerctl doctor` tells you exactly what's missing.
 
