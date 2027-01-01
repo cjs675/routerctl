@@ -75,6 +75,17 @@ queue's spend is correct, not a regression.
   original zigRoute iteration, which answers `router queue list` with a TUI and
   `error: NoCatalog`. `install` now links the engine too, is idempotent, and
   `install --remove` removes both.
+- **The engine only worked from the repo root.** It resolves `catalog/` and
+  `data/` relative to the working directory, so `router ledger` (or any
+  `routerctl <cmd>` passthrough) run from anywhere else died with
+  `error: NoCatalog` -- while `routerctl install` promised "run it from anywhere".
+  `routerctl`'s engine calls now run with the repo as their working directory, the
+  passthrough `chdir`s before `execv`, and `install` writes `router` as a small
+  wrapper that `cd`s first (a symlink cannot change directory, which is why a
+  symlink was the wrong shape here).
+- **The misnamed `cli.ts` binary is gone from disk.** It was untracked in 11a1c74
+  but still sat in the repo root, and `router` on PATH pointed at it. Nothing
+  references it; `.gitignore` keeps the entry as a guard.
 - **`routerctl` rejected the new commands.** `queue` and `backtest` were not in its
   passthrough set, so `routerctl queue list` failed with an argparse error even
   though the docs pointed at it. The control plane now passes through the whole
