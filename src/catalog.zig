@@ -10,7 +10,40 @@ pub const Paths = struct {
     pub const lambdas = "data/lambdas.json";
     pub const pin = "data/pin.json";
     pub const session = "data/session.json";
+    pub const profile = "data/profile.json";
+    pub const manual = "catalog/manual.json";
 };
+
+/// Which providers this user actually has. Empty means "all of them", so an
+/// absent profile behaves exactly like the old, untailored router.
+pub const Profile = struct {
+    providers: []const []const u8 = &.{},
+    updated_at: i64 = 0,
+    note: []const u8 = "",
+
+    /// True when the profile selects every provider (or none is set).
+    pub fn selectsAll(self: *const Profile) bool {
+        return self.providers.len == 0;
+    }
+
+    pub fn has(self: *const Profile, provider: []const u8) bool {
+        if (self.providers.len == 0) return true;
+        for (self.providers) |p| {
+            if (std.mem.eql(u8, p, provider)) return true;
+        }
+        return false;
+    }
+};
+
+/// Keep only models from providers the user selected.
+pub fn filterByProfile(allocator: std.mem.Allocator, models: []const Model, profile: Profile) ![]const Model {
+    if (profile.selectsAll()) return models;
+    var list = std.ArrayList(Model).empty;
+    for (models) |m| {
+        if (profile.has(m.provider)) try list.append(allocator, m);
+    }
+    return list.items;
+}
 
 /// The model currently in use for this conversation. Gives affinity so the
 /// router does not churn models mid-conversation; swapped only near a limit.
