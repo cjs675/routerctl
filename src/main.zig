@@ -133,7 +133,7 @@ pub fn main(init: std.process.Init) !void {
     } else if (std.mem.eql(u8, cmd, "pool")) {
         try cmdPool(arena, mfa, reg, led, now, lp, json);
     } else if (std.mem.eql(u8, cmd, "ledger")) {
-        cmdLedger(reg, led, now, lp, json);
+        try cmdLedger(arena, reg, led, now, lp, json);
     } else if (std.mem.eql(u8, cmd, "backtest")) {
         try cmdBacktest(arena, mfa, reg, led, items);
     } else if (std.mem.eql(u8, cmd, "queue")) {
@@ -739,8 +739,76 @@ fn cmdPool(arena: std.mem.Allocator, mf: cat.ModelsFile, reg: cat.Registry, led:
     print("\n", .{});
 }
 
-fn cmdLedger(reg: cat.Registry, led: cat.Ledger, now: i64, lset: ?*const cat.LambdaSet, json: bool) void {
-    _ = json;
+const LedgerBucketJson = struct {
+    id: []const u8,
+    provider: []const u8,
+    kind: []const u8,
+    granted_usd: ?f64 = null,
+    spent_usd: f64 = 0,
+    left_usd: ?f64 = null,
+    lambda: f64 = 0,
+    /// "dual" when it came from `rebalance`, "heur" from the analytic fallback.
+    source: []const u8 = "heur",
+    utilization_pct: ?f64 = null,
+    warn_level: u8 = 0,
+    note: []const u8 = "",
+};
+
+const LedgerJson = struct {
+    command: []const u8 = "ledger",
+    buckets: []const LedgerBucketJson,
+    events: usize = 0,
+    cached_tok: u64 = 0,
+    input_tok: u64 = 0,
+    cache_pct: ?f64 = null,
+};
+
+fn cmdLedger(arena: std.mem.Allocator, reg: cat.Registry, led: cat.Ledger, now: i64, lset: ?*const cat.LambdaSet, json: bool) !void {
+    var cached: u64 = 0;
+    var input: u64 = 0;
+    for (led.events) |e| {
+        cached += e.cached_tok;
+        input += e.in_tok;
+    }
+    const cache_pct: ?f64 = if (input > 0)
+        @as(f64, @floatFromInt(cached)) / @as(f64, @floatFromInt(input)) * 100.0
+    else
+        null;
+
+    if (json) {
+        var rows = std.ArrayList(LedgerBucketJson).empty;
+        for (reg.buckets) |*b| {
+            const st = led.state(b.id);
+            const dual = if (lset) |ls| ls.get(b.id, now) else null;
+            const lam = dual orelse policy.lambda(b, st, now, reg.lambda_overrides);
+            const pct = policy.utilization(&reg, &led, b, now);
+            try rows.append(arena, .{
+                .id = b.id,
+                .provider = b.provider,
+                .kind = @tagName(b.kind),
+                .granted_usd = b.granted_usd,
+                .spent_usd = st.spent_usd,
+                .left_usd = if (b.granted_usd) |g| g - st.spent_usd else null,
+                .lambda = lam,
+                .source = if (dual != null) "dual" else "heur",
+                .utilization_pct = pct,
+                .warn_level = if (pct) |p| policy.warnLevel(&reg, p) else 0,
+                .note = b.note,
+            });
+        }
+        const out_json = LedgerJson{
+            .buckets = rows.items,
+            .events = led.events.len,
+            .cached_tok = cached,
+            .input_tok = input,
+            .cache_pct = cache_pct,
+        };
+        const s = try std.json.Stringify.valueAlloc(arena, out_json, .{});
+        out(s);
+        out("\n");
+        return;
+    }
+
     print("\nBUDGET LEDGER\n", .{});
     for (reg.buckets) |*b| {
         const st = led.state(b.id);
@@ -760,15 +828,8 @@ fn cmdLedger(reg: cat.Registry, led: cat.Ledger, now: i64, lset: ?*const cat.Lam
         }
         print("\n", .{});
     }
-    var cached: u64 = 0;
-    var input: u64 = 0;
-    for (led.events) |e| {
-        cached += e.cached_tok;
-        input += e.in_tok;
-    }
-    if (input > 0) {
-        const pct = @as(f64, @floatFromInt(cached)) / @as(f64, @floatFromInt(input)) * 100.0;
-        print("  cache: {d} of {d} input tokens served from cache ({d:.1}%)\n", .{ cached, input, pct });
+    if (cache_pct) |p| {
+        print("  cache: {d} of {d} input tokens served from cache ({d:.1}%)\n", .{ cached, input, p });
     }
     print("  events: {d}\n\n", .{led.events.len});
 }
