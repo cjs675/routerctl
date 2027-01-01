@@ -3,7 +3,7 @@
 A spend-aware, **expiry-first** model router. It picks the cheapest model that
 clears the capability bar for a task, and a *head* (most capable, cheapest of the
 capable) for planning turns — across OpenRouter, Bedrock, Alibaba (Qwen),
-Vertex/Gemini and Copilot.
+Vertex/Gemini, Azure and Copilot.
 
 ```bash
 routerctl          # build + start the proxy + interactive shell, all in one
@@ -25,6 +25,7 @@ means:
 | Copilot Pro | subscription | — | monthly | ~0 |
 | Bedrock native | prepaid credit | \$100 | 2027-07-01 | 0 if we'd waste it |
 | GCP → Vertex | prepaid credit | ~\$80 | ? | 0 if we'd waste it |
+| Azure (students) | prepaid credit | \$100 | ? | 0 if we'd waste it |
 | OpenRouter cash | **real money** | ~\$4 | never | 1 |
 
 A naive `min($/token)` sorter burns your cash and lets expiring credits rot. The
