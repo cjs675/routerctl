@@ -1,0 +1,151 @@
+//! Offline comparison of routing policies over a recorded demand trace.
+//!
+//! The trace is the append-only log: every event is one completed request, so it
+//! gives us what actually arrived (class, input/output tokens, timestamps). This
+//! replays that demand through each policy and reports what it would have cost at
+//! list prices, honouring prompt caching.
+//!
+//! It deliberately calls the real `planTurn` / `pick`, so the numbers describe the
+//! shipping policy rather than a reimplementation of it.
+//!
+//! Scope: it measures *routing* and *cache* effects, not credit exhaustion. Buckets
+//! are treated as always viable, so this answers "which policy routes this demand
+//! more cheaply at sticker price", not "what would my wallet have paid".
+const std = @import("std");
+const cat = @import("catalog.zig");
+const core = @import("core.zig");
+const policy = @import("policy.zig");
+
+pub const Policy = enum {
+    session,
+    greedy,
+    head,
+
+    pub fn toString(self: Policy) []const u8 {
+        return @tagName(self);
+    }
+};
+
+pub const Result = struct {
+    policy: Policy,
+    turns: usize,
+    switches: usize,
+    cost_usd: f64,
+    cached_tokens: u64,
+    input_tokens: u64,
+};
+
+fn estFor(e: cat.Event) policy.Est {
+    return .{
+        .in_tokens = @floatFromInt(e.in_tok),
+        .out_tokens = @floatFromInt(e.out_tok),
+    };
+}
+
+/// Replay `events` under one policy. `ttl` is the cache lifetime; a model is only
+/// credited with a cache read when the same model served the previous turn and
+/// the gap between them was inside the TTL.
+pub fn simulate(
+    allocator: std.mem.Allocator,
+    models: []const cat.Model,
+    reg: *const cat.Registry,
+    events: []const cat.Event,
+    p: Policy,
+    ttl: i64,
+) !Result {
+    const led = cat.Ledger{};
+    var res = Result{ .policy = p, .turns = 0, .switches = 0, .cost_usd = 0, .cached_tokens = 0, .input_tokens = 0 };
+
+    var current: []const u8 = "";
+    var prev_ts: i64 = 0;
+
+    for (events) |e| {
+        if (!std.mem.eql(u8, e.class, "trivial") and
+            !std.mem.eql(u8, e.class, "code") and
+            !std.mem.eql(u8, e.class, "hard") and
+            !std.mem.eql(u8, e.class, "plan")) continue;
+
+        const class = core.TaskClass.fromString(e.class) orelse .code;
+        const est = estFor(e);
+        const bar = if (p == .head) reg.head_bar else policy.barFor(class, reg);
+        const c = policy.Constraints{
+            .class = class,
+            .est = est,
+            .bar = bar,
+            .require_fit = p != .head,
+            .idle_seconds = if (prev_ts > 0) e.ts - prev_ts else null,
+        };
+
+        const chosen: ?policy.Choice = switch (p) {
+            .session => blk: {
+                const plan = try policy.planTurn(allocator, models, reg, &led, e.ts, null, current, c);
+                break :blk if (plan) |x| x.choice else null;
+            },
+            .greedy, .head => blk: {
+                const ch = try policy.pick(allocator, models, reg, &led, e.ts, null, c);
+                break :blk if (ch) |x| x else null;
+            },
+        };
+        if (chosen == null) continue;
+        const ch = chosen.?;
+
+        const same = current.len > 0 and std.mem.eql(u8, ch.model.ref, current);
+        const warm = same and (prev_ts == 0 or (e.ts - prev_ts) <= ttl);
+        res.cost_usd += policy.turnCost(ch.model.*, est, 1.0, warm);
+        res.input_tokens += e.in_tok;
+        if (warm) res.cached_tokens += e.in_tok;
+
+        if (current.len > 0 and !same) res.switches += 1;
+        current = ch.model.ref;
+        prev_ts = e.ts;
+        res.turns += 1;
+    }
+
+    return res;
+}
+
+test "greedy never costs more than head on the same demand" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const models = [_]cat.Model{
+        .{ .ref = "p/cheap", .provider = "p", .id = "cheap", .in = 0.1, .out = 0.4, .cap = 80, .classes = &.{ "code", "hard" }, .bucket = "cash" },
+        .{ .ref = "p/dear", .provider = "p", .id = "dear", .in = 5.0, .out = 20.0, .cap = 95, .classes = &.{ "code", "hard", "plan" }, .bucket = "cash" },
+    };
+    const buckets = [_]cat.Bucket{.{ .id = "cash", .provider = "p", .kind = .cash, .granted_usd = 10_000 }};
+    const reg = cat.Registry{ .buckets = &buckets, .head_bar = 90 };
+
+    var events: [5]cat.Event = undefined;
+    for (&events, 0..) |*e, i| {
+        e.* = .{ .ts = @intCast(i * 10), .bucket = "cash", .model = "p/cheap", .class = "code", .in_tok = 20_000, .out_tok = 500 };
+    }
+
+    const g = try simulate(a, &models, &reg, &events, .greedy, 300);
+    const h = try simulate(a, &models, &reg, &events, .head, 300);
+    try std.testing.expectEqual(@as(usize, 5), g.turns);
+    try std.testing.expect(h.cost_usd > g.cost_usd); // head is the dear model
+    try std.testing.expectEqual(@as(usize, 0), g.switches); // greedy never moves here
+}
+
+test "a warm cache is credited only inside the TTL" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const models = [_]cat.Model{
+        .{ .ref = "p/only", .provider = "p", .id = "only", .in = 1.0, .out = 1.0, .cap = 80, .classes = &.{ "code", "hard" }, .bucket = "cash", .cache_read = 0.1 },
+    };
+    const buckets = [_]cat.Bucket{.{ .id = "cash", .provider = "p", .kind = .cash, .granted_usd = 10_000 }};
+    const reg = cat.Registry{ .buckets = &buckets };
+
+    // Two turns 10s apart (inside a 300s TTL), then one 10 minutes later.
+    const events = [_]cat.Event{
+        .{ .ts = 0, .bucket = "cash", .model = "p/only", .class = "code", .in_tok = 10_000, .out_tok = 100 },
+        .{ .ts = 10, .bucket = "cash", .model = "p/only", .class = "code", .in_tok = 10_000, .out_tok = 100 },
+        .{ .ts = 610, .bucket = "cash", .model = "p/only", .class = "code", .in_tok = 10_000, .out_tok = 100 },
+    };
+    const r = try simulate(a, &models, &reg, &events, .session, 300);
+    // Only the second turn is inside the TTL; the first is cold, the third too.
+    try std.testing.expectEqual(@as(u64, 10_000), r.cached_tokens);
+}
