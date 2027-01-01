@@ -68,6 +68,10 @@ queue's spend is correct, not a regression.
 
 ### Fixed
 
+- **`routerctl` rejected the new commands.** `queue` and `backtest` were not in its
+  passthrough set, so `routerctl queue list` failed with an argparse error even
+  though the docs pointed at it. The control plane now passes through the whole
+  engine surface (`backtest`, `queue`, `profile`, `session`, `newsession` too).
 - **Job ids collided.** Deriving the id from the task text meant a bulk submit of
   identical work in the same second produced duplicate ids, and the fold applied one
   job's state to another: a 10-job submit showed up as 3 jobs. Ids are now assigned
