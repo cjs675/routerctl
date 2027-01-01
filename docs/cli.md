@@ -9,6 +9,7 @@ The one command you need.
 ```bash
 ./routerctl install             # one-time: put `routerctl` on PATH
 routerctl                       # build + refresh + start proxy + shell
+routerctl setup                 # which providers do you actually have?
 routerctl pick                  # the model picker (provider -> model -> api key)
 routerctl unpin                 # drop a pinned model, back to automatic routing
 routerctl doctor                # check the environment
@@ -20,6 +21,43 @@ routerctl head | pool | ledger | rebalance   # passthrough to router
 
 Flags: `--build` (force a rebuild), `--refresh` (force a catalog refresh),
 `--keep-alive` (leave the proxy running on exit), `--no-repl`.
+
+### Which providers do you have?
+
+The router is **tailored to your subscriptions**, not a pile of models. `routerctl
+setup` asks which providers you actually have (first run does this automatically):
+
+```
+routerctl · which providers do you have?
+ [x] bedrock     $200 credit · 2027-07-01        34 models   aws ok
+ [x] openrouter  $4 cash / free tier             24 models   needs OPENROUTER_API_KEY
+ [x] alibaba     $90 credit · 2027-04-01          5 models   needs DASHSCOPE_API_KEY
+ [ ] gemini      $80 credit                       3 models   needs GOOGLE_APPLICATION_CREDENTIALS
+ [ ] azure       $100 credit                      0 models   needs AZURE_API_KEY  (manual)
+ [ ] copilot     subscription                     0 models   manual entry  (manual)
+
+[space] toggle   [a] all   [enter] save   [q] cancel
+```
+
+The selection is saved to `data/profile.json` and applied **everywhere** — the
+picker, `router pick`, and the LiteLLM hook — so you can't be routed to a provider
+you don't have. Unselected providers stay visible but greyed out, and `space` in
+the picker toggles them on the spot.
+
+Providers marked **(manual)** have no model catalog to choose from — Azure
+addresses models by the deployment name *you* chose, and Copilot has no official
+API. For those the picker asks you for the name and remembers it in
+`catalog/manual.json`:
+
+```
+azure: models are addressed by the name YOU chose (a deployment), so there is no list to pick from.
+AZURE_API_KEY (blank to skip): ****
+AZURE_API_BASE (blank to skip): https://my.openai.azure.com/
+model or deployment name (e.g. azure/my-deployment): my-deployment
+added azure/my-deployment
+```
+
+`router profile` shows what the engine is actually routing over.
 
 ### Picking a model
 
@@ -56,6 +94,7 @@ routerctl pick --auto                          # clear the pin
 |---|---|
 | `<text>` | chat — routed automatically per task |
 | `/model` | open the model picker (provider → model → api key) |
+| `/providers` | choose which providers you have |
 | `/unpin` | clear the pinned model, back to automatic routing |
 | `/session` | show the model this conversation is using |
 | `/new` | start a fresh session (drop model affinity) |
@@ -76,6 +115,7 @@ router pick "<task>" [--json]   # classify, then pick  (--est-in / --est-out / -
 router pool                     # best 3 models per task class
 router ledger                   # budgets, spend, λ, warnings  ([dual] or [heur])
 router rebalance                # solve the LP dual → shadow prices
+router profile                 # which providers are in use
 router session                  # show the active model (session affinity)
 router newsession               # forget the session; next pick starts fresh
 router pin <provider>/<model>   # force one model (overrides cost routing)
