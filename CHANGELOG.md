@@ -8,6 +8,17 @@ changes are grouped by milestone rather than by release. The final section,
 
 ## [Unreleased]
 
+### Fixed
+
+- **`.env` permissions.** `routerctl` now writes `.env` with mode `0600` so saved
+  API keys are not group/world-readable.
+- **Master key redaction.** Custom `LITELLM_MASTER_KEY` values are no longer echoed
+  in `routerctl pick`, `routerctl clients`, or the dashboard connection panel; the
+  default `sk-local-dev` is still shown literally.
+- **Python tests in CI.** Added a `test` workflow that runs Python compile/unit
+  tests and Zig build/tests on push and pull requests.
+- **Dead code.** Removed the unused `_points_here()` client helper from `routerctl`.
+
 ### Changed
 
 - **A quieter, boutique palette.** Replaced the neon-heavy jobctl-derived themes
