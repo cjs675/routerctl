@@ -127,6 +127,9 @@ pub const Registry = struct {
     warn_thresholds: []const u8 = &.{},
     drain_threshold: u8 = 90,
     bedrock_guardrail_alert_pct: u8 = 80,
+    /// How long a provider's prompt cache is assumed to stay warm. Affinity is
+    /// dropped once a session has been idle longer than this.
+    cache_ttl_seconds: i64 = 300,
 
     pub fn bucket(self: *const Registry, id: []const u8) ?*const Bucket {
         for (self.buckets) |*b| {
