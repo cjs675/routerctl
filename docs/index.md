@@ -88,6 +88,8 @@ router> refactor the caching layer
 The first message is routed by class; `/ledger` shows the spend, `/rebalance`
 recomputes the shadow prices, `/head` shows the leader.
 
+Point your editor at it with `routerctl clients`.
+
 `routerctl doctor` tells you exactly what's missing.
 
 ## Where to next
