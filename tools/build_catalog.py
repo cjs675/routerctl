@@ -171,6 +171,21 @@ def main() -> int:
             n_free += 1
         print(f"  + {n_free} OpenRouter ':free' models -> {free_bucket}")
 
+    # User-defined models that aren't in any provider catalog (Azure deployments,
+    # Copilot, ...). Written by `routerctl pick` when you enter one by hand.
+    manual_path = CAT / "manual.json"
+    if manual_path.exists():
+        try:
+            manual = json.loads(manual_path.read_text()).get("models", [])
+            for m in manual:
+                m.setdefault("price_known", False)
+                m.setdefault("source", "manual")
+                models.append(m)
+            if manual:
+                print(f"  + {len(manual)} manual model(s) from catalog/manual.json")
+        except Exception as e:
+            print(f"  ! catalog/manual.json unreadable: {e}", file=sys.stderr)
+
     out = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "bedrock_region": BEDROCK_REGION,
