@@ -55,6 +55,7 @@ command palette.
 routerctl tui                   # fullscreen dashboard: providers, models, budgets, queue
 routerctl setup                 # provider multi-select with live ribbon & inspector
 routerctl pick                  # provider -> model picker with capability & cache inspector
+routerctl clients               # point your own tool at the proxy
 routerctl theme                 # list themes
 routerctl theme "maison"        # set one; it persists
 routerctl ledger                # budgets as a table, with usage meters
@@ -65,7 +66,11 @@ Studio in light, plus Terminal. Press `t` inside any screen to cycle themes
 live, `v` to pause motion (or set `ROUTERCTL_NO_MOTION=1`), `/` to filter,
 `Enter` to pin a model, and `Ctrl+P`
 (or `:`) for the command palette. The dashboard tabs toggle providers and unpin
-models without leaving the screen, and `s` drops into the chat shell. Colour is
+models without leaving the screen, `c` opens the client connection panel, and
+`s` drops into the chat shell. Picking a model opens that panel automatically:
+it shows the proxy base URL, key and model name for your existing harness, with
+`routerctl clients` / `routerctl clients --env` for per-tool setup, so you never
+have to adopt the built-in shell. Colour is
 **only emitted when it belongs there**: `NO_COLOR` is honoured when non-empty, a
 piped stdout is left clean (`routerctl doctor > file` writes no escape bytes),
 and `--color=always` overrides both when you want it anyway. The engine stays
@@ -183,7 +188,8 @@ data/*.json, *.ndjson      runtime state: profile, pin, session, log + snapshot 
 ## Tests
 
 ```bash
-zig build test        # 50 passing
+zig build test                               # engine: 50 passing
+python3 -m unittest discover -s tests -v     # presentation regression tests
 ```
 
 Policy numbers (the backtest) are reproducible from a clean checkout:
