@@ -69,7 +69,7 @@ Then point any OpenAI-compatible client at `http://127.0.0.1:4000` with
 on every call, clients can just send `model: "auto"`. `routerctl clients` prints
 the exact steps per tool and can write the universal env vars for you.
 
-The whole thing is managed for you by [`routerctl`](cli.md#routerctl) — no second
+The whole thing is managed for you by [`routerctl`](cli.md#routerctl) -- no second
 terminal.
 
 ## Providers
@@ -90,6 +90,6 @@ rather than from a generated catalog.
 
 !!! warning "What the Bedrock credits do *not* cover"
     Claude **and** OpenAI GPT-5.x/6.x are billed through AWS Marketplace, so they
-    live in their own `bedrock_spend` bucket at $\lambda = 1$ — real money. The
+    live in their own `bedrock_spend` bucket at $\lambda = 1$ -- real money. The
     credits cover only natively-priced models (Nova, DeepSeek, Qwen, gpt-oss, GLM,
-    Kimi, Mistral, …).
+    Kimi, Mistral, ...).
