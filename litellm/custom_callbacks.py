@@ -103,13 +103,13 @@ async def _pick(text: str, est_in: int) -> str | None:
     return await _router_async(["pick", text, "--json", "--est-in", str(est_in), "--est-out", "1500"])
 
 
-async def _record(bucket: str, ref: str, in_tok: int, out_tok: int, klass: str) -> None:
-    ok = await _socket_call({"cmd": "record", "bucket": bucket, "model": ref,
-                             "class": klass, "in_tok": in_tok, "out_tok": out_tok, "cost": 0})
+async def _record(bucket: str, ref: str, in_tok: int, out_tok: int, klass: str, cached: int = 0) -> None:
+    ok = await _socket_call({"cmd": "record", "bucket": bucket, "model": ref, "class": klass,
+                             "in_tok": in_tok, "out_tok": out_tok, "cost": 0, "cached_tok": cached})
     if ok is not None:
         return
     await _router_async(["record", "--bucket", bucket, "--model", ref, "--class", klass,
-                         "--in", str(in_tok), "--out", str(out_tok)])
+                         "--in", str(in_tok), "--out", str(out_tok), "--cached", str(cached)])
 
 
 async def _observe(ref: str, rem, lim, rst) -> None:
@@ -164,6 +164,29 @@ def _usage(response_obj) -> tuple[int, int]:
     return (get("prompt_tokens"), get("completion_tokens"))
 
 
+def _cached_tokens(response_obj) -> int:
+    """Input tokens the provider billed as a cache read, if it reports them."""
+    u = getattr(response_obj, "usage", None)
+    if u is None and isinstance(response_obj, dict):
+        u = response_obj.get("usage")
+    if u is None:
+        return 0
+
+    def field(name):
+        v = u.get(name) if isinstance(u, dict) else getattr(u, name, None)
+        try:
+            return int(v) if v else 0
+        except Exception:
+            return 0
+
+    det = u.get("prompt_tokens_details") if isinstance(u, dict) else getattr(u, "prompt_tokens_details", None)
+    if det is not None:
+        v = det.get("cached_tokens") if isinstance(det, dict) else getattr(det, "cached_tokens", None)
+        if v:
+            return int(v)
+    return field("cache_read_input_tokens") or field("cached_tokens")
+
+
 class _PolicyHandler(CustomLogger):
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         try:
@@ -214,7 +237,7 @@ class _PolicyHandler(CustomLogger):
             if in_tok or out_tok:
                 md = (kwargs.get("litellm_params") or {}).get("metadata") or {}
                 klass = (md.get("router") or {}).get("task_class") or ""
-                await _record(entry["bucket"], ref, in_tok, out_tok, klass)
+                await _record(entry["bucket"], ref, in_tok, out_tok, klass, _cached_tokens(response_obj))
             await self._observe_headers(kwargs, ref)
         except Exception as e:
             log.warning("router: log hook error: %s", e)
