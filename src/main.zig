@@ -4,6 +4,7 @@ const cat = @import("catalog.zig");
 const policy = @import("policy.zig");
 const decide = @import("decide.zig");
 const serve = @import("serve.zig");
+const backtest = @import("backtest.zig");
 
 const VERSION = "0.6.0-engine";
 
@@ -132,6 +133,22 @@ pub fn main(init: std.process.Init) !void {
         try cmdPool(arena, mfa, reg, led, now, lp, json);
     } else if (std.mem.eql(u8, cmd, "ledger")) {
         cmdLedger(reg, led, now, lp, json);
+    } else if (std.mem.eql(u8, cmd, "backtest")) {
+        const policies = [_]backtest.Policy{ .session, .greedy, .head };
+        print("\nBACKTEST over {d} recorded request(s)\n", .{led.events.len});
+        print("  {s:<10} {s:>7} {s:>9} {s:>13} {s:>9}\n", .{ "policy", "turns", "switches", "cost (list)", "cached" });
+        var base: f64 = 0;
+        for (policies, 0..) |p, i| {
+            const r = try backtest.simulate(arena, mfa.models, &reg, led.events, p, reg.cache_ttl_seconds);
+            if (i == 0) base = r.cost_usd;
+            var dbuf: [24]u8 = undefined;
+            const delta: []const u8 = if (i == 0 or base == 0) "" else blk: {
+                const pct = (r.cost_usd - base) / base * 100.0;
+                break :blk std.fmt.bufPrint(&dbuf, "{s}{d:.1}%", .{ if (pct >= 0) "+" else "", pct }) catch "";
+            };
+            print("  {s:<10} {d:>7} {d:>9}   ${d:>9.4} {d:>9}  {s}\n", .{ p.toString(), r.turns, r.switches, r.cost_usd, r.cached_tokens, delta });
+        }
+        print("\n  list price, credits not modelled: routing and cache effects only\n", .{});
     } else if (std.mem.eql(u8, cmd, "compact")) {
         const c = try cat.compact(arena, io, cat.Paths.log, cat.Paths.snapshot, now, cat.event_window_days);
         print("compacted: folded {d} old event(s) into {d} bucket(s), kept {d} recent line(s)\n", .{ c.folded, c.buckets, c.kept });
@@ -411,6 +428,7 @@ fn printHelp() void {
         \\  ledger            budget buckets, spend, shadow price, warnings
         \\  rebalance         solve the LP dual over recent demand -> shadow prices
         \\  compact           fold old log events into the snapshot (keeps reads small)
+        \\  backtest          replay the log under each policy and compare the cost
         \\  serve             run a daemon on --socket (.run/router.sock) for the hook
         \\  pin <ref>         force one model (overrides cost routing until unpin)
         \\  unpin             clear the pin, back to automatic routing
