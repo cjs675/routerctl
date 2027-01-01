@@ -238,11 +238,20 @@ pub const SwapReason = enum {
     below_bar,
     unavailable,
     cache_cold,
+    cache_value,
 
     pub fn toString(self: SwapReason) []const u8 {
         return @tagName(self);
     }
 };
+
+/// Cost of the next turn on `m`. `warm` bills the prefix at the provider's
+/// cached input rate; cold bills the whole prompt at full price, which is what
+/// switching to a model without the cached prefix costs.
+pub fn turnCost(m: cat.Model, est: Est, lam: f64, warm: bool) f64 {
+    const in_price = if (warm) m.in * m.cache_read else m.in;
+    return ((est.in_tokens * in_price + est.out_tokens * m.out) / 1_000_000.0) * lam;
+}
 
 pub const TurnPlan = struct {
     action: TurnAction,
@@ -284,6 +293,28 @@ pub fn planTurn(
             const pct = utilization(reg, ledger, ch.bucket, now);
             const healthy = if (pct) |p| p < drain_pct else true;
             if (healthy) {
+                // Cache-aware: a warm prefix is worth something, but not an
+                // unlimited amount. If a cold alternative is cheaper even after
+                // paying to re-prefill it, move.
+                if (ch.model.cache_read < 1.0) {
+                    const warm_cost = turnCost(ch.model.*, c.est, ch.lambda, true);
+                    for (r) |alt| {
+                        if (std.mem.eql(u8, alt.model.ref, session_ref)) continue;
+                        const cold_cost = turnCost(alt.model.*, c.est, alt.lambda, false);
+                        if (cold_cost < warm_cost) {
+                            const apct = utilization(reg, ledger, alt.bucket, now);
+                            return TurnPlan{
+                                .action = .swap,
+                                .reason = .cache_value,
+                                .choice = alt,
+                                .utilization_pct = apct,
+                                .warn_level = if (apct) |p| warnLevel(reg, p) else 0,
+                                .prev_ref = session_ref,
+                            };
+                        }
+                        break; // ranked is cheapest-first: only the best rival matters
+                    }
+                }
                 return TurnPlan{
                     .action = .keep,
                     .reason = .none,
@@ -687,6 +718,38 @@ test "rebalance falls back to the heuristic with no history" {
 
 fn tBucket(id: []const u8, kind: cat.Kind, granted: ?f64) cat.Bucket {
     return .{ .id = id, .provider = "p", .kind = kind, .granted_usd = granted };
+}
+
+test "a warm cache is worth paying a little for, but not a lot" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const buckets = [_]cat.Bucket{tBucket("cash", .cash, 100)};
+    const reg = cat.Registry{ .buckets = &buckets };
+    const led = cat.Ledger{};
+    const est = Est.fixed(100_000, 1_000);
+    const c = Constraints{ .class = .hard, .est = est, .bar = 80, .idle_seconds = 5 };
+
+    // session is dearer per token, but its 100k prefix reads at 10%
+    const warm = cat.Model{ .ref = "p/warm", .provider = "p", .id = "warm", .in = 1.0, .out = 1.0, .cap = 80, .classes = &.{"hard"}, .bucket = "cash", .cache_read = 0.1 };
+
+    // a marginal rival: cheaper sticker, but re-prefilling costs more than it saves
+    const marginal = [_]cat.Model{
+        warm,
+        .{ .ref = "p/marginal", .provider = "p", .id = "marginal", .in = 1.2, .out = 1.2, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
+    };
+    const keep = (try planTurn(arena.allocator(), &marginal, &reg, &led, 0, null, "p/warm", c)).?;
+    try std.testing.expectEqual(TurnAction.keep, keep.action);
+    try std.testing.expectEqualStrings("p/warm", keep.choice.model.ref);
+
+    // a far cheaper rival: worth eating the re-prefill
+    const cheap = [_]cat.Model{
+        warm,
+        .{ .ref = "p/cheap", .provider = "p", .id = "cheap", .in = 0.05, .out = 0.05, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
+    };
+    const swap = (try planTurn(arena.allocator(), &cheap, &reg, &led, 0, null, "p/warm", c)).?;
+    try std.testing.expectEqual(TurnAction.swap, swap.action);
+    try std.testing.expectEqual(SwapReason.cache_value, swap.reason);
+    try std.testing.expectEqualStrings("p/cheap", swap.choice.model.ref);
 }
 
 test "affinity is dropped once the prompt cache would be cold" {
