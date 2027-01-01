@@ -80,7 +80,7 @@ bench/hotpath.py           hot-path micro-benchmark
 litellm/                   config generator + callbacks + run script
 catalog/*.json             quality (curated) · buckets (curated) · models (generated) · manual (yours)
 docs/                      the docs site (MkDocs Material)
-data/*.json, log.ndjson    runtime state: profile, pin, session, append-only log (gitignored)
+data/*.json, *.ndjson      runtime state: profile, pin, session, log + snapshot (gitignored)
 ```
 
 ## Tests
