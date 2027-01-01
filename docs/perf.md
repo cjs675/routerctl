@@ -96,16 +96,29 @@ further ~0.1 ms, which is noise beside a multi-second model call.
 
 ## P1 -- where the money is
 
-### 4. Cache-aware routing
+### 4. Cache-aware routing - *partly done*
 
-Prompt caching is the single biggest untapped saving: cached input typically
-costs **10-50 %** of normal input depending on provider, and long coding sessions
-are mostly repeated prefix. Today we switch models whenever lambda shifts -- which
-**destroys the cache** and pays full input price again.
+Prompt caching is the largest untapped saving: cached input typically costs
+**10-50 %** of normal input depending on provider, and long coding sessions are
+mostly repeated prefix. Switching models **destroys** that cache and re-pays full
+input price for the whole prefix.
 
-Session affinity already keeps us on one model; make it *explicitly*
-cache-preserving: treat "cache is warm here" as a cost term, so a model must be
-cheaper by more than the cache loss before we move.
+Note what this does *not* require: we do not cache anything ourselves. The KV sits
+at the provider; our only job is to stop throwing it away and to price throwing it
+away correctly. There is no cache server here, and none is wanted.
+
+Session affinity already preserves the cache. What was missing is that affinity
+**never expired** - so after a break we would hold a model with a stone-cold cache
+instead of taking the cheapest capable one. That is now fixed: affinity is dropped
+once a session has been idle longer than `cache_ttl_seconds` (default 300 s, the
+order of Anthropic's cache TTL), with swap reason `cache_cold`.
+
+Still open:
+
+- **Switch penalty** - when a swap *is* warranted, require the alternative to be
+  cheaper by more than the cost of re-prefilling it.
+- **Observe `cached_tokens`** - record what the provider actually billed as cached
+  input, so the 10-50 % assumption is measured rather than asserted.
 
 ### 5. Batch / flex scheduling
 
