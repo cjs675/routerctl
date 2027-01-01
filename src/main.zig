@@ -65,11 +65,21 @@ pub fn main(init: std.process.Init) !void {
     const lset = cat.readJsonOr(cat.LambdaSet, arena, io, cat.Paths.lambdas, .{});
     const lp: ?*const cat.LambdaSet = if (lset.entries.len > 0) &lset else null;
     const pin = cat.readJsonOr(cat.Pin, arena, io, cat.Paths.pin, .{});
+    const isession = cat.readJsonOr(cat.Session, arena, io, cat.Paths.session, .{});
 
     if (std.mem.eql(u8, cmd, "head")) {
         try cmdHead(arena, mf, reg, led, now, lp, json);
     } else if (std.mem.eql(u8, cmd, "pick")) {
-        try cmdPick(arena, mf, reg, led, now, lp, pin, items, json);
+        try cmdPick(arena, mf, reg, led, isession, io, now, lp, pin, items, json);
+    } else if (std.mem.eql(u8, cmd, "session")) {
+        if (isession.ref.len == 0) {
+            print("no active session - the next `pick` starts one\n", .{});
+        } else {
+            print("session   {s}\n  provider {s}\n  turns    {d}\n  started  {d}\n", .{ isession.ref, isession.provider, isession.turns, isession.started_at });
+        }
+    } else if (std.mem.eql(u8, cmd, "newsession")) {
+        try cat.writeJson(arena, io, cat.Paths.session, cat.Session{});
+        print("session cleared - next pick starts fresh\n", .{});
     } else if (std.mem.eql(u8, cmd, "pin")) {
         const ref = firstPositional(items);
         if (ref.len == 0) {
@@ -114,15 +124,29 @@ const PickJson = struct {
     warn_level: u8,
     warn_pct: ?f64,
     pinned: bool = false,
+    swapped: bool = false,
+    swap_reason: []const u8 = "none",
+    prev_ref: []const u8 = "",
+    session_turns: u64 = 0,
 };
 
-fn emitPick(arena: std.mem.Allocator, command: []const u8, class: core.TaskClass, ch: policy.Choice, reg: *const cat.Registry, led: *const cat.Ledger, now: i64, pinned: bool, json: bool) !void {
+const PickMeta = struct {
+    command: []const u8,
+    class: core.TaskClass,
+    pinned: bool = false,
+    swapped: bool = false,
+    reason: []const u8 = "none",
+    prev_ref: []const u8 = "",
+    session_turns: u64 = 0,
+};
+
+fn emitPick(arena: std.mem.Allocator, meta: PickMeta, ch: policy.Choice, reg: *const cat.Registry, led: *const cat.Ledger, now: i64, json: bool) !void {
     const pct = policy.utilization(reg, led, ch.bucket, now);
     const lvl = if (pct) |p| policy.warnLevel(reg, p) else 0;
     if (json) {
         const obj = PickJson{
-            .command = command,
-            .task_class = class.toString(),
+            .command = meta.command,
+            .task_class = meta.class.toString(),
             .ref = ch.model.ref,
             .provider = ch.model.provider,
             .bucket = ch.bucket.id,
@@ -135,20 +159,27 @@ fn emitPick(arena: std.mem.Allocator, command: []const u8, class: core.TaskClass
             .price_known = ch.model.price_known,
             .warn_level = lvl,
             .warn_pct = pct,
-            .pinned = pinned,
+            .pinned = meta.pinned,
+            .swapped = meta.swapped,
+            .swap_reason = meta.reason,
+            .prev_ref = meta.prev_ref,
+            .session_turns = meta.session_turns,
         };
         const s = try std.json.Stringify.valueAlloc(arena, obj, .{});
         out(s);
         out("\n");
         return;
     }
-    print("  model       {s}{s}\n", .{ ch.model.ref, if (pinned) "   [pinned]" else "" });
+    print("  model       {s}{s}\n", .{ ch.model.ref, if (meta.pinned) "   [pinned]" else "" });
     print("  bucket      {s}  ({s})\n", .{ ch.bucket.id, @tagName(ch.bucket.kind) });
     print("  capability  {d}  (bar {d})\n", .{ ch.model.cap, ch.bar });
     print("  lambda      {d:.3}\n", .{ch.lambda});
     print("  cash cost   ~${d:.6}\n", .{ch.cash});
     print("  effective   ~${d:.6}\n", .{ch.cost.v});
     if (!ch.model.price_known) print("  ! price is ESTIMATED ({s})\n", .{ch.model.source});
+    if (meta.swapped and meta.reason.len > 0 and !std.mem.eql(u8, meta.reason, "none")) {
+        print("  swapped     from {s}  ({s})\n", .{ meta.prev_ref, meta.reason });
+    }
     if (pct) |p| {
         const fl = policy.warnLevel(reg, p);
         if (fl > 0) warn("  ! bucket {s} at {d:.1}% (warn {d}%)\n", .{ ch.bucket.id, p, fl });
@@ -183,7 +214,7 @@ fn cmdHead(arena: std.mem.Allocator, mf: cat.ModelsFile, reg: cat.Registry, led:
     const ch = try policy.pick(arena, mf.models, &reg, &led, now, lset, c);
     if (ch) |choice| {
         if (!json) print("\nHEAD (most capable, cheapest of the capable)\n", .{});
-        try emitPick(arena, "head", .code, choice, &reg, &led, now, false, json);
+        try emitPick(arena, .{ .command = "head", .class = .code }, choice, &reg, &led, now, json);
     } else {
         print("no viable head model (all over budget or below bar)\n", .{});
     }
@@ -203,7 +234,7 @@ fn hasFlag(items: []const []const u8, name: []const u8) bool {
     return false;
 }
 
-fn cmdPick(arena: std.mem.Allocator, mf: cat.ModelsFile, reg: cat.Registry, led: cat.Ledger, now: i64, lset: ?*const cat.LambdaSet, pin: cat.Pin, items: []const []const u8, json: bool) !void {
+fn cmdPick(arena: std.mem.Allocator, mf: cat.ModelsFile, reg: cat.Registry, led: cat.Ledger, isession: cat.Session, io: std.Io, now: i64, lset: ?*const cat.LambdaSet, pin: cat.Pin, items: []const []const u8, json: bool) !void {
     const task = firstPositional(items);
     const class = core.classify(task);
     var est = policy.Est.forPrompt(task);
@@ -211,23 +242,48 @@ fn cmdPick(arena: std.mem.Allocator, mf: cat.ModelsFile, reg: cat.Registry, led:
     if (flagValue(items, "--est-out")) |v| est.out_tokens = std.fmt.parseFloat(f64, v) catch est.out_tokens;
     const c = policy.Constraints{ .class = class, .est = est, .bar = policy.barFor(class, &reg), .require_fit = true };
 
-    // An explicit pin wins, unless --auto is given; it is ignored once exhausted.
-    var pinned = false;
-    var ch: ?policy.Choice = null;
+    if (!json) print("\nTASK [{s}] \"{s}\"\n", .{ class.toString(), task });
+
+    // 1) An explicit pin wins, unless --auto.
     if (!hasFlag(items, "--auto")) {
         if (resolvePin(pin, mf, &reg, &led, now, est)) |choice| {
-            ch = choice;
-            pinned = true;
+            try emitPick(arena, .{
+                .command = "pick",
+                .class = class,
+                .pinned = true,
+                .session_turns = isession.turns,
+            }, choice, &reg, &led, now, json);
+            return;
         }
     }
-    if (ch == null) ch = try policy.pick(arena, mf.models, &reg, &led, now, lset, c);
 
-    if (ch) |choice| {
-        if (!json) print("\nTASK [{s}] \"{s}\"\n", .{ class.toString(), task });
-        try emitPick(arena, "pick", class, choice, &reg, &led, now, pinned, json);
-    } else {
+    // 2) Session affinity, with a graceful swap before the budget runs out.
+    const current = if (hasFlag(items, "--fresh")) "" else isession.ref;
+    const p = (try policy.planTurn(arena, mf.models, &reg, &led, now, lset, current, c)) orelse {
         print("no model clears the bar for [{s}]\n", .{class.toString()});
-    }
+        return;
+    };
+
+    // Remember what we are using, so subsequent turns stay put.
+    const same = std.mem.eql(u8, p.choice.model.ref, isession.ref);
+    const next_session = cat.Session{
+        .ref = p.choice.model.ref,
+        .provider = p.choice.model.provider,
+        .started_at = if (same) isession.started_at else now,
+        .updated_at = now,
+        .turns = if (same) isession.turns + 1 else 1,
+    };
+    try cat.writeJson(arena, io, cat.Paths.session, next_session);
+
+    const leaving = p.action == .swap and current.len > 0;
+    try emitPick(arena, .{
+        .command = "pick",
+        .class = class,
+        .swapped = leaving,
+        .reason = if (leaving) p.reason.toString() else "none",
+        .prev_ref = if (leaving) isession.ref else "",
+        .session_turns = next_session.turns,
+    }, p.choice, &reg, &led, now, json);
 }
 
 fn cmdPool(arena: std.mem.Allocator, mf: cat.ModelsFile, reg: cat.Registry, led: cat.Ledger, now: i64, lset: ?*const cat.LambdaSet, json: bool) !void {
@@ -376,7 +432,9 @@ fn printHelp() void {
         \\
         \\  head              cheapest model clearing the HEAD capability bar
         \\  pick "<task>"     classify the task, then pick the cheapest capable model
-        \\                    flags: --est-in N  --est-out N  (override token estimate)
+        \\                    flags: --est-in N  --est-out N  --auto  --fresh
+        \\  session           show the active model (session affinity)
+        \\  newsession        forget the session (next pick starts fresh)
         \\  pool              best 3 models per task class (+ head)
         \\  ledger            budget buckets, spend, shadow price, warnings
         \\  rebalance         solve the LP dual over recent demand -> shadow prices
