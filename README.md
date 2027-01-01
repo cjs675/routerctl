@@ -29,18 +29,40 @@ nothing free-or-expiring can do the job.
 | Azure (students) | prepaid credit | \$100 | ? | 0 if we'd waste it |
 | OpenRouter cash | real money | ~\$4 | never | 1 |
 
-## Quickstart
+## Get started
+
+Three commands. That is the whole thing.
 
 ```bash
-git clone https://github.com/cjs675/routerctl && cd routerctl
-uv pip install "litellm[proxy]"     # the transport
-./routerctl install                 # one-time: puts `routerctl` on your PATH
-routerctl                           # build + proxy + shell, from anywhere
+uv pip install "litellm[proxy]"     # 1. the transport that talks to providers
+./routerctl install                 # 2. put `routerctl` on your PATH (once)
+routerctl                           # 3. go
 ```
 
-No key yet? `routerctl` first asks which providers you have, then opens the picker.
+Then just talk to it:
 
-`routerctl doctor` tells you exactly what's missing.
+```
+you> write me a haiku about caching
+```
+
+`routerctl` builds the engine, works out the cheapest model that can do the job,
+starts the proxy in the background and drops you in a shell. Type `/help` for the
+other commands, `/quit` to leave.
+
+**Do I need an API key?** Yes, one. The first run asks which providers you have,
+then asks for the key and saves it. Pick whichever one you have.
+
+**Something not working?**
+
+```bash
+routerctl doctor
+```
+
+That checks everything in order and tells you the one thing that is missing.
+
+**What does it cost?** Nothing until you send a message. `routerctl ledger` shows
+what has been spent and when each credit expires. `routerctl down` stops
+everything.
 
 ## Components
 
