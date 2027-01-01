@@ -11,13 +11,21 @@ routerctl - one command to run the whole thing.
   routerctl clients        point opencode / codex / etc at the proxy
   routerctl doctor         check the environment
   routerctl status         is the proxy up?
+  routerctl ledger         budgets, spend and shadow prices, themed
+  routerctl theme          list themes, or set one (persisted)
   routerctl down           stop the proxy
   routerctl docs           serve the docs site locally
   routerctl <cmd> ...      passthrough to the router binary
-                           (head/pool/ledger/rebalance/backtest/queue/pin/...)
+                           (head/pool/rebalance/backtest/queue/pin/...)
+
+Global flags (before the command):
+  --color auto|always|never    default: colour only on a TTY, honouring NO_COLOR
+  --theme <name>               override the saved theme for one run
 
 The proxy is managed here: no second terminal. It is stopped on exit unless you
 pass --keep-alive.
+
+In the shell, `:` opens the command palette and `/help` lists everything.
 """
 from __future__ import annotations
 
@@ -45,10 +53,37 @@ ROUTERD_SOCK = RUN_DIR / "router.sock"
 ROUTER_BIN = Path(os.environ.get("ROUTER_BIN", ROOT / "zig-out" / "bin" / "router"))
 HEALTH_PATHS = ("/health/readiness", "/health/liveliness", "/health")
 
-C = {
-    "dim": "\033[2m", "b": "\033[1m", "r": "\033[0m",
-    "cy": "\033[36m", "gr": "\033[32m", "ye": "\033[33m", "re": "\033[31m",
-}
+# The presentation layer lives in py/routerctl/ so colour, layout and chrome each
+# have one home. See py/routerctl/theme.py for why nothing else writes escapes.
+sys.path.insert(0, str(ROOT / "py"))
+from routerctl import chrome as CHROME  # noqa: E402
+from routerctl import render as R  # noqa: E402
+from routerctl import theme as THEME  # noqa: E402
+
+
+def _palette() -> dict[str, str]:
+    """The short colour codes the command bodies use.
+
+    Rebuilt after `configure()` so every existing `{C['cy']}...{C['r']}` call site
+    becomes theme-aware and NO_COLOR-correct without being touched. Empty strings
+    when colour is off, which is what stops escape bytes reaching a pipe.
+    """
+    p = THEME.painter()
+    if not p.enabled:
+        return {k: "" for k in ("dim", "b", "r", "cy", "gr", "ye", "re")}
+    return {
+        "dim": "\033[2m",
+        "b": "\033[1m",
+        "r": "\033[0m",
+        "cy": p.fg("accent"),
+        "gr": p.fg("ok"),
+        "ye": p.fg("warning"),
+        "re": p.fg("error"),
+    }
+
+
+# Colourless until main() configures it: anything printed before then stays clean.
+C = _palette()
 
 
 def say(msg: str) -> None:
@@ -107,7 +142,7 @@ def start_proxy() -> None:
     if proxy_pid():
         say(f"{C['gr']}proxy already running{C['r']} (pid {proxy_pid()})")
         return
-    litellm = os.environ.get("LITELLM_BIN") or shutil.which("litellm")
+    litellm = litellm_bin()
     if not litellm:
         say(f"{C['re']}litellm is not installed.{C['r']}  Install it with:")
         say(f"  {C['cy']}uv pip install 'litellm[proxy]'{C['r']}   (or: pip install 'litellm[proxy]')")
@@ -335,6 +370,36 @@ HELP = f"""{C['b']}commands{C['r']}
   /help  /quit      this help / exit"""
 
 
+# The palette: what you can type, and what it does. `:` filters this list, so it
+# is the single source of truth for discoverability.
+PALETTE: list[tuple[str, str]] = [
+    ("/model", "open the model picker (provider -> model -> api key)"),
+    ("/providers", "choose which providers you have"),
+    ("/unpin", "clear the pinned model, back to automatic routing"),
+    ("/session", "show the model this conversation is using"),
+    ("/new", "start a fresh session (drop model affinity)"),
+    ("/head", "cheapest model clearing the head bar"),
+    ("/pick", "classify a task and show the chosen model"),
+    ("/pool", "best model per task class"),
+    ("/ledger", "budgets, spend, shadow prices, warnings"),
+    ("/rebalance", "recompute the LP-dual shadow prices"),
+    ("/queue", "deferrable work: what is waiting, and what it saves"),
+    ("/status", "proxy status"),
+    ("/theme", "list or set a theme"),
+    ("/reset", "clear this conversation"),
+    ("/help", "all commands"),
+    ("/quit", "exit"),
+]
+
+
+def palette_lookup(query: str) -> list[tuple[str, str]]:
+    """Substring match over name and description; `:` alone lists everything."""
+    q = query.strip().lower()
+    if not q:
+        return PALETTE
+    return [(n, d) for n, d in PALETTE if q in n.lower() or q in d.lower()]
+
+
 def repl(keep_alive: bool) -> None:
     try:
         import readline  # noqa: F401  (history/editing)
@@ -344,11 +409,15 @@ def repl(keep_alive: bool) -> None:
     state = router_json("head")
     pinned = read_pin()
     say("")
-    say(f"{C['cy']}{C['b']}  routerctl{C['r']}  {C['dim']}head:{C['r']} {state.get('ref', '?')}  "
-        f"{C['dim']}bucket:{C['r']} {state.get('bucket', '?')}  {C['dim']}lambda:{C['r']} {state.get('lambda', '?')}")
+    for chrome_line in CHROME.banner(_facts()):
+        say(chrome_line)
+    say(R.kv("head", f"{state.get('ref', '?')}"))
+    say(R.kv("bucket", f"{state.get('bucket', '?')}  " + R.muted(f"lambda {state.get('lambda', '?')}")))
     if pinned:
-        say(f"{C['dim']}  pinned:{C['r']} {pinned}  {C['dim']}(/unpin to return to auto){C['r']}")
-    say(f"{C['dim']}  type /help for commands, /quit to exit{C['r']}\n")
+        say(R.kv("pinned", f"{pinned}  " + R.muted("(/unpin to return to auto)")))
+    say("")
+    say("  " + R.footer([("/help", "commands"), (":", "palette"), ("/quit", "exit")]))
+    say("")
 
     history: list[dict] = []
     shutdown = {"now": False}
@@ -369,10 +438,31 @@ def repl(keep_alive: bool) -> None:
         if not line:
             continue
 
+        if line.startswith(":"):
+            matches = palette_lookup(line[1:])
+            if len(matches) == 1:
+                line = matches[0][0]  # unambiguous: run it
+            elif matches:
+                say("")
+                for name, desc in matches:
+                    say(f"  {R.accent(name):<24}{R.muted(desc)}")
+                say("")
+                continue
+            else:
+                say(f"  {R.muted('nothing matches')} {R.accent(line)}")
+                say("")
+                continue
+
         if line in ("/quit", "/exit", "/q"):
             break
         if line == "/help":
             say(HELP)
+            continue
+        if line == "/theme":
+            cmd_theme([])
+            continue
+        if line == "/queue":
+            say(router("queue", "list"))
             continue
         if line == "/status":
             pid = proxy_pid()
@@ -407,7 +497,10 @@ def repl(keep_alive: bool) -> None:
         if line == "/rebalance":
             print(router("rebalance"))
             continue
-        if line in ("/head", "/pool", "/ledger"):
+        if line == "/ledger":
+            cmd_ledger()
+            continue
+        if line in ("/head", "/pool"):
             print(router(line[1:]))
             continue
         if line.startswith("/pick"):
@@ -1160,37 +1253,154 @@ def serve_docs() -> None:
 
 # ------------------------------------------------------------------------ doctor
 
+def litellm_bin() -> str | None:
+    """Where the proxy binary is.
+
+    A repo-local `.venv` is checked before PATH: `uv pip install "litellm[proxy]"`
+    puts it there, and a stale `litellm` elsewhere on PATH would otherwise win and
+    run with the wrong dependencies.
+    """
+    override = os.environ.get("LITELLM_BIN")
+    if override:
+        return override
+    local = ROOT / ".venv" / "bin" / "litellm"
+    if local.exists():
+        return str(local)
+    return shutil.which("litellm")
+
+
+def _providers() -> list[str]:
+    try:
+        return json.loads((ROOT / "data" / "profile.json").read_text()).get("providers") or []
+    except Exception:
+        return []
+
+
+def _session() -> str | None:
+    try:
+        return json.loads((ROOT / "data" / "session.json").read_text()).get("ref") or None
+    except Exception:
+        return None
+
+
+_health: list = [None]
+
+
+def _proxy_state() -> str:
+    """up / degraded / down. A live pid that does not answer is `degraded`, which
+    is a different problem from `down` and should not look the same."""
+    if proxy_pid() is None:
+        return "up" if healthy() else "down"
+    if _health[0] is None:
+        _health[0] = healthy()
+    return "up" if _health[0] else "degraded"
+
+
+def _window_state() -> str:
+    """The batch window, straight from the registry, so the board can say when the
+    queue will next move. Local time = UTC + the configured offset."""
+    try:
+        cfg = json.loads((ROOT / "catalog" / "buckets.json").read_text()).get("queue", {})
+    except Exception:
+        return ""
+    start = int(cfg.get("batch_window_start_hour", 22))
+    end = int(cfg.get("batch_window_end_hour", 6))
+    if start == end:
+        return "always open"
+    off = int(cfg.get("utc_offset_hours", 0))
+    hour = ((int(time.time()) + off * 3600) // 3600) % 24
+    inside = (start <= hour < end) if start < end else (hour >= start or hour < end)
+    if inside:
+        return f"{start:02d}:00-{end:02d}:00 local  (open now)"
+    wait = (start - hour) % 24
+    return f"{start:02d}:00-{end:02d}:00 local  (opens in {wait}h)"
+
+
+def _facts() -> dict:
+    """The context every framed command shows."""
+    return {
+        "version": "0.1",
+        "proxy": _proxy_state(),
+        "daemon": "up" if routerd_pid() else "down",
+        "providers": _providers(),
+        "session": _session(),
+    }
+
+
+def cmd_status() -> int:
+    pid, rpid = proxy_pid(), routerd_pid()
+    facts = _facts()
+    say("")
+    for line in CHROME.banner(facts):
+        say(line)
+    say("")
+    rows = [
+        ["proxy", R.tinted(facts["proxy"], facts["proxy"]),
+         f"pid {pid}" if pid else R.muted("not running")],
+        ["daemon", R.tinted(facts["daemon"], facts["daemon"]),
+         f"pid {rpid}  {ROUTERD_SOCK}" if rpid else R.muted(str(ROUTERD_SOCK))],
+        ["litellm", R.tinted("up" if healthy() else "down", "up" if healthy() else "down"),
+         f"http://127.0.0.1:{os.environ.get('PORT', '4000')}"],
+    ]
+    for line in R.table(["component", "state", "detail"], rows, aligns=["l", "l", "l"]):
+        say(line)
+    if facts["proxy"] == "down":
+        say("")
+        say(R.kv("start", R.accent("routerctl") + R.muted("   (builds, starts the proxy, opens the shell)")))
+    say("")
+    return 0
+
+
 def cmd_doctor() -> int:
     load_env()
-    rows: list[tuple[str, bool, str]] = []
-    rows.append(("zig 0.17+", bool(shutil.which("zig")), shutil.which("zig") or "not found"))
-    rows.append(("router binary", ROUTER_BIN.exists(), str(ROUTER_BIN)))
-    rows.append(("catalog/models.json", (ROOT / "catalog" / "models.json").exists(),
-                 f"{(ROOT / 'catalog' / 'models.json')}"))
-    rows.append(("litellm config", (LITELLM_DIR / "config.yaml").exists(), str(LITELLM_DIR / "config.yaml")))
-    lit = os.environ.get("LITELLM_BIN") or shutil.which("litellm")
-    rows.append(("litellm installed", bool(lit), lit or "pip install 'litellm[proxy]'"))
+    rows: list[tuple[str, bool, str, bool]] = []  # name, ok, detail, required
+    zig = shutil.which("zig")
+    rows.append(("zig 0.17+", bool(zig), zig or "not found", True))
+    rows.append(("router binary", ROUTER_BIN.exists(), str(ROUTER_BIN), True))
+    models = ROOT / "catalog" / "models.json"
+    rows.append(("catalog/models.json", models.exists(), str(models), True))
+    cfg = LITELLM_DIR / "config.yaml"
+    rows.append(("litellm config", cfg.exists(), str(cfg), True))
+    lit = litellm_bin()
+    rows.append(("litellm installed", bool(lit), lit or "pip install 'litellm[proxy]'", True))
     envf = ROOT / ".env"
-    rows.append((".env", envf.exists(), str(envf) + ("" if envf.exists() else "  (cp litellm/.env.example .env)")))
+    rows.append((".env", envf.exists(), str(envf) + ("" if envf.exists() else "  (cp litellm/.env.example .env)"), True))
     for key in ("OPENROUTER_API_KEY", "DASHSCOPE_API_KEY", "VERTEX_PROJECT", "AWS_REGION"):
-        rows.append((f"  {key}", bool(os.environ.get(key)), "set" if os.environ.get(key) else "unset"))
-    rows.append(("proxy", bool(proxy_pid()) or healthy(), "up" if (proxy_pid() or healthy()) else "down"))
+        set_ = bool(os.environ.get(key))
+        rows.append((key, set_, "set" if set_ else "unset", False))
+    up = bool(proxy_pid()) or healthy()
+    rows.append(("proxy", up, "up" if up else "down", True))
 
-    say(f"\n{C['b']}routerctl doctor{C['r']}")
-    ok = True
-    for name, good, detail in rows:
-        mark = f"{C['gr']}ok {C['r']}" if good else f"{C['ye']}.. {C['r']}"
-        if not good and not name.strip().startswith(("OPENROUTER", "DASHSCOPE", "VERTEX", "AWS")):
-            ok = False
-        say(f"  {mark} {name:<22} {C['dim']}{detail}{C['r']}")
     say("")
-    return 0 if ok else 1
+    for line in CHROME.header("doctor", "what is missing, in order"):
+        say(line)
+    say("")
+
+    out_rows = []
+    blocking = 0
+    for name, ok, detail, required in rows:
+        level = "ok" if ok else ("error" if required else "todo")
+        if not ok and required:
+            blocking += 1
+        out_rows.append([R.mark(level), name, R.muted(detail)])
+    for line in R.table(["", "check", "detail"], out_rows, aligns=["l", "l", "l"]):
+        say(line)
+
+    say("")
+    if blocking:
+        say(R.kv("next", R.warn_text(f"{blocking} blocking item(s) above")))
+    else:
+        say(R.kv("next", R.good("everything required is present")))
+    say("")
+    return 0 if blocking == 0 else 1
 
 
 # -------------------------------------------------------------------------- main
 
+# `ledger` is deliberately absent: it is rendered here so it wears the theme,
+# reading `router ledger --json`. The rest are the engine's own output.
 PASSTHROUGH = {
-    "head", "pool", "ledger", "rebalance", "backtest", "queue",
+    "head", "pool", "rebalance", "backtest", "queue",
     "record", "observe", "pin", "unpin", "profile", "session", "newsession",
 }
 
@@ -1203,9 +1413,169 @@ def any_provider_ready() -> bool:
     return any(provider_ready(c) for c in provider_cfgs(reg).values())
 
 
+def _split_globals(argv: list[str]) -> tuple[list[str], str, str | None]:
+    """Pull `--color` / `--theme` out of argv before anything is printed.
+
+    They are global because colour has to be decided once, before the first line
+    is emitted -- a command that discovers halfway through that it is piped has
+    already written escape bytes.
+    """
+    mode, theme_name = "auto", None
+    rest: list[str] = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--color" and i + 1 < len(argv):
+            mode = argv[i + 1]
+            i += 2
+            continue
+        if a.startswith("--color="):
+            mode = a.split("=", 1)[1]
+            i += 1
+            continue
+        if a == "--theme" and i + 1 < len(argv):
+            theme_name = argv[i + 1]
+            i += 2
+            continue
+        if a.startswith("--theme="):
+            theme_name = a.split("=", 1)[1]
+            i += 1
+            continue
+        rest.append(a)
+        i += 1
+    if mode not in ("auto", "always", "never"):
+        say(f"routerctl: --color must be auto, always or never (got {mode!r})")
+        mode = "auto"
+    return rest, mode, theme_name
+
+
+def cmd_ledger() -> int:
+    """Budgets, rendered from the engine's JSON so it wears the theme."""
+    data = router_json("ledger")
+    if not data or not data.get("buckets"):
+        say("")
+        say(R.kv("ledger", R.bad("no data") + R.muted("  (is the engine built? try: routerctl doctor)")))
+        say("")
+        return 1
+    say("")
+    for line in CHROME.banner(_facts()):
+        say(line)
+    say("")
+    for line in CHROME.header("budgets", f"{data.get('events', 0)} recorded event(s)"):
+        say(line)
+    say("")
+    rows = []
+    for b in data["buckets"]:
+        granted = b.get("granted_usd")
+        spent = b.get("spent_usd") or 0.0
+        left = b.get("left_usd")
+        pct = b.get("utilization_pct")
+        warn = b.get("warn_level") or 0
+        rows.append([
+            b.get("id", ""),
+            R.muted(b.get("kind", "")),
+            f"${spent:.4f}" + (f" / {granted:.2f}" if granted else ""),
+            f"${left:.2f}" if left is not None else R.muted("unmetered"),
+            R.meter(pct, 10, "draining" if warn else "") if pct is not None else R.muted("-"),
+            f"{b.get('lambda', 0):.2f}",
+            R.muted("[dual]" if b.get("source") == "dual" else "[heur]"),
+        ])
+    for line in R.table(
+        ["bucket", "kind", "spent", "left", "usage", "lambda", "price"],
+        rows,
+        aligns=["l", "l", "r", "r", "l", "r", "l"],
+    ):
+        say(line)
+    if data.get("cache_pct") is not None:
+        say("")
+        say(R.kv("cache", f"{data['cache_pct']:.1f}% of {data['input_tok']} input tokens served from cache"))
+    say("")
+    say(R.kv("next", R.muted("routerctl rebalance") + R.muted("  recompute the shadow prices")))
+    say("")
+    return 0
+
+
+def cmd_theme(argv: list[str]) -> int:
+    """List themes, or set one. Persisted, so it survives the next command."""
+    name = next((a for a in argv if not a.startswith("-")), None)
+    p = THEME.painter()
+    if name:
+        found = THEME.find(name)
+        if not found:
+            say(f"unknown theme {name!r}. Run `routerctl theme` to list choices.")
+            return 1
+        path = THEME.save_theme(found)
+        # Re-render with the new theme rather than describing it.
+        THEME.configure("always" if "--color=always" in argv else "auto", found.name)
+        global C
+        C = _palette()
+        say(f"  {R.mark('ok')} theme set to {R.strong(found.name)}")
+        say(f"  {C['dim']}saved to {path}{C['r']}")
+        return 0
+
+    say("")
+    say(f"  {C['b']}themes{C['r']}  {C['dim']}routerctl theme <name>{C['r']}")
+    rows = []
+    for t in THEME.THEMES:
+        swatch = "".join(
+            THEME.Painter(t, "always").paint("###", role) for role in ("accent", "info", "ok", "warning", "error")
+        )
+        mark = R.mark("ok") if t.name == p.theme.name else "  "
+        kind = R.muted("light") if t.light else R.muted("dark ")
+        rows.append([mark, t.name, kind, swatch])
+    for line in R.table(["", "name", "kind", ""], rows, aligns=["l", "l", "l", "l"]):
+        say(line)
+    say("")
+    return 0
+
+
+def dashboard() -> int:
+    """The board bare `routerctl` shows, instead of dropping you into a shell cold."""
+    facts = _facts()
+
+    led = router_json("ledger") or {}
+    buckets = []
+    for b in led.get("buckets", []):
+        granted = b.get("granted_usd")
+        spent = b.get("spent_usd") or 0.0
+        pct = (spent / granted * 100.0) if granted else None
+        buckets.append({
+            "id": b.get("id", ""),
+            "kind": b.get("kind", ""),
+            "spent": f"${spent:.4f}",
+            "left": f"${(granted - spent):.2f}" if granted else R.muted("unmetered"),
+            "pct": pct,
+            "lambda": f"{b.get('lambda', 0):.2f}",
+            "status": "draining" if (pct or 0) >= 90 else "",
+        })
+    facts["buckets"] = buckets
+    facts["events"] = led.get("events", 0)
+    if led.get("cache_pct") is not None:
+        facts["cache"] = f"{led['cache_pct']:.1f}% of input tokens served from cache"
+
+    q = router_json("queue", "list") or {}
+    if isinstance(q, list):
+        facts["queue"] = {
+            "pending": sum(1 for j in q if j.get("state") == "pending"),
+            "ready": sum(1 for j in q if j.get("releasable")),
+            "saving": f"${sum(j.get('saving_usd', 0) for j in q):.6f}",
+            "window": _window_state(),
+        }
+
+    for line in CHROME.dashboard(facts):
+        say(line)
+    return 0
+
+
 def main() -> int:
+    global C
     load_env()
-    argv = sys.argv[1:]
+    argv, color_mode, theme_name = _split_globals(sys.argv[1:])
+    THEME.configure(color_mode, theme_name)
+    C = _palette()
+
+    if argv and argv[0] == "theme":
+        return cmd_theme(argv[1:])
 
     if argv and argv[0] == "pick":
         return cmd_pick(argv[1:])
@@ -1228,16 +1598,14 @@ def main() -> int:
         return 0
     if argv and argv[0] == "doctor":
         return cmd_doctor()
+    if argv and argv[0] == "ledger":
+        return cmd_ledger()
     if argv and argv[0] == "down":
         stop_routerd()
         stop_proxy()
         return 0
     if argv and argv[0] == "status":
-        pid = proxy_pid()
-        rpid = routerd_pid()
-        say(f"proxy:  {'up pid ' + str(pid) if pid else 'down'}  healthy={healthy()}")
-        say(f"daemon: {'up pid ' + str(rpid) if rpid else 'down'}  socket={ROUTERD_SOCK}")
-        return 0
+        return cmd_status()
     if argv and argv[0] == "chat":
         repl(keep_alive=True)
         return 0
@@ -1277,8 +1645,13 @@ def main() -> int:
     start_routerd()
 
     if ns.no_repl:
-        say(f"{C['dim']}proxy is up; stop it with ./routerctl down{C['r']}")
+        dashboard()
+        say(f"  {C['dim']}stop it with: routerctl down{C['r']}")
+        say("")
         return 0
+    # Show the board before the prompt, so you land somewhere rather than in a
+    # bare `you>` with no indication of what is running or what you have left.
+    dashboard()
     repl(keep_alive=ns.keep_alive)
     return 0
 
