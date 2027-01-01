@@ -11,6 +11,7 @@ The one command you need.
 routerctl                       # build + refresh + start proxy + shell
 routerctl setup                 # which providers do you actually have?
 routerctl pick                  # the model picker (provider -> model -> api key)
+routerctl clients               # point opencode / codex / etc at the proxy
 routerctl unpin                 # drop a pinned model, back to automatic routing
 routerctl doctor                # check the environment
 routerctl status                # proxy up/down + health
@@ -87,6 +88,27 @@ routerctl pick --select bedrock/openai.gpt-6.1-terra
 routerctl pick --select openrouter/x --key sk-or-...   # set the key too
 routerctl pick --auto                          # clear the pin
 ```
+
+### Pointing your tools at it
+
+`routerctl clients` shows how to send each tool to the proxy, and flags which
+instructions are verified against that tool's own docs:
+
+```
+point your clients at the router  http://127.0.0.1:4000/v1  (master key: sk-local-dev)
+
+  opencode   [found]   verified
+      in opencode:  /connect  ->  choose the LiteLLM gateway  ->  http://127.0.0.1:4000
+      then:  /models  and select 'router'
+  codex      [found]   unverified
+      OPENAI_BASE_URL=http://127.0.0.1:4000/v1
+      OPENAI_API_KEY=$LITELLM_MASTER_KEY
+```
+
+`routerctl clients --env` writes `OPENAI_BASE_URL` and `OPENAI_API_KEY` into `.env`,
+which most OpenAI-compatible clients honour. Anything marked **unverified** means
+the tool's config format could not be confirmed from its documentation, so the env
+vars are the safe path.
 
 ### The shell
 
@@ -166,6 +188,26 @@ BUDGET LEDGER
 
 `[dual]` means these are computed LP-dual prices; `[heur]` means the analytic
 fallback (no `router rebalance` has run, or it is stale).
+
+## Catalog maintenance
+
+```bash
+python3 tools/build_catalog.py                 # refresh prices from live sources
+python3 tools/build_catalog.py --live-bedrock  # also pull Bedrock prices
+```
+
+`--live-bedrock` needs AWS credentials (`aws login`); it queries the AWS Price List
+API once per model, **caches successes** to `catalog/.bedrock-prices.json`, and
+falls back to the static table for anything it cannot price. Models without a live
+price keep `price_known: false`, which `router pick` prints as
+`! price is ESTIMATED`. The run ends with a provenance breakdown:
+
+```
+price sources: {'live:openrouter': 24, 'static:estimated': 42}
+```
+
+`catalog/buckets.json` is hand-authored input and is never rewritten by the
+generator.
 
 ## Local docs
 
