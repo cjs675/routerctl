@@ -174,7 +174,9 @@ SSH-safe, no WebGL or browser runtime.
 
 - **Dashboard** (`routerctl tui`, aliases `ui`/`board`): four live tabs --
   Providers, Models, Budgets and Queue. `Space` toggles a provider, `Enter` pins
-  a model, `u` unpins, `/` filters, `r` reloads and `Ctrl+P` opens the palette.
+  a model, `u` unpins, `/` filters, `r` reloads, `c` shows how to connect your
+  own client, and `Ctrl+P` opens the palette. Picking a model opens the client
+  panel automatically, so existing harnesses need no changes.
 - **Setup** (`routerctl setup`): the same TUI as a checkbox multi-select with the
   provider inspector alongside.
 - **Picker** (`routerctl pick`): Auto/provider list, then a model list with price,
