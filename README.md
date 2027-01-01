@@ -3,7 +3,8 @@
 A spend-aware, **expiry-first** model router. It picks the cheapest model that
 clears the capability bar for a task, and a *head* (most capable, cheapest of the
 capable) for planning turns — across OpenRouter, Bedrock, Alibaba (Qwen),
-Vertex/Gemini and Copilot.
+Vertex/Gemini, Azure and Copilot. You tell it which ones you actually have; it
+routes only over those.
 
 [![docs](https://github.com/cjs675/routerctl/actions/workflows/docs.yml/badge.svg)](https://cjs675.github.io/routerctl/)
 [![site](https://img.shields.io/badge/docs-cjs675.github.io%2Frouterctl-blue)](https://cjs675.github.io/routerctl/)
@@ -25,6 +26,7 @@ nothing free-or-expiring can do the job.
 | Copilot Pro | subscription | — | monthly | ~0 |
 | Bedrock native | prepaid credit | \$100 | 2027-07-01 | 0 if we'd waste it |
 | GCP → Vertex | prepaid credit | ~\$80 | ? | 0 if we'd waste it |
+| Azure (students) | prepaid credit | \$100 | ? | 0 if we'd waste it |
 | OpenRouter cash | real money | ~\$4 | never | 1 |
 
 ## Quickstart
@@ -70,9 +72,9 @@ src/policy.zig             λ, effective cost, bars, ranked/pick, rebalance (LP 
 src/main.zig               CLI
 tools/build_catalog.py     catalog generator (live sources)
 litellm/                   config generator + callbacks + run script
-catalog/*.json             quality (curated) · buckets (curated) · models (generated)
+catalog/*.json             quality (curated) · buckets (curated) · models (generated) · manual (yours)
 docs/                      the docs site (MkDocs Material)
-data/{ledger,lambdas}.json runtime state (gitignored)
+data/*.json                runtime state: profile, pin, session, ledger, lambdas (gitignored)
 ```
 
 ## Tests
