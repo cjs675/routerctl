@@ -1,0 +1,47 @@
+site_name: router
+site_description: spend-aware, expiry-first model routing
+site_url: https://cjs675.github.io/routerctl/
+repo_url: https://github.com/cjs675/routerctl
+repo_name: cjs675/routerctl
+docs_dir: docs
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+    - search.suggest
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+  # arithmatex rewrites $...$ / $$...$$ into MathJax-native delimiters.
+  - pymdownx.arithmatex:
+      generic: true
+
+extra_javascript:
+  - javascripts/mathjax.js
+  - https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js
+
+nav:
+  - Home: index.md
+  - Design: design.md
+  - LiteLLM bridge: bridge.md
+  - CLI: cli.md
