@@ -15,6 +15,9 @@ const Request = struct {
     task: []const u8 = "",
     est_in: ?f64 = null,
     est_out: ?f64 = null,
+    /// Service tier: "standard" (default), "flex" or "batch". Unknown names fall
+    /// back to standard, so a stale client cannot be mis-priced.
+    tier: []const u8 = "standard",
     bucket: []const u8 = "",
     model: []const u8 = "",
     class: []const u8 = "",
@@ -140,6 +143,7 @@ fn handle(arena: std.mem.Allocator, io: std.Io, stream: std.Io.net.Stream, mf: c
         const o = (try decide.decide(arena, io, mf, reg, led, isession, now, if (lset.entries.len > 0) &lset else null, pin, req.task, .{
             .est_in = req.est_in,
             .est_out = req.est_out,
+            .tier = cat.Tier.fromString(req.tier) orelse .standard,
         })) orelse {
             try respond(io, stream, "{\"ok\":false,\"error\":\"no model clears the bar\"}");
             return;
