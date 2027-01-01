@@ -106,6 +106,19 @@ def bedrock_live_price(model_id: str) -> tuple[float, float] | None:
         _PRICE_CACHE[model_id] = list(price)  # never cache a failure
     return price
 
+# Fraction of the input price paid for tokens already in the provider's prompt
+# cache. Tunable: 1.0 means "no caching" and disables the cache-aware comparison.
+CACHE_READ = {"anthropic": 0.1, "openai": 0.5, "deepseek": 0.5}
+
+
+def cache_read_for(provider: str, mid: str) -> float:
+    if provider in ("bedrock", "openrouter"):
+        for family, ratio in CACHE_READ.items():
+            if mid.startswith(family + ".") or mid.startswith(family + "/"):
+                return ratio
+    return 1.0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--live-bedrock", action="store_true",
@@ -150,6 +163,7 @@ def main() -> int:
             "cap": meta["cap"], "classes": meta["classes"],
             "bucket": pick_bucket(provider, mid, default_bucket),
             "price_known": False, "source": "",
+            "cache_read": cache_read_for(provider, mid),
         }
         if provider == "openrouter":
             m = or_models.get(mid)
