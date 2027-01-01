@@ -10,6 +10,7 @@ site/
 
 # Regenerable fetch cache (~1MB, rebuilt by tools/build_catalog.py)
 catalog/openrouter.models.json
+catalog/.bedrock-prices.json
 
 # Secrets (but keep the example)
 .env
