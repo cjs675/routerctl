@@ -7,6 +7,7 @@ pub const Paths = struct {
     pub const models = "catalog/models.json";
     pub const registry = "catalog/buckets.json";
     pub const ledger = "data/ledger.json";
+    pub const log = "data/log.ndjson";
     pub const lambdas = "data/lambdas.json";
     pub const pin = "data/pin.json";
     pub const session = "data/session.json";
@@ -207,6 +208,135 @@ pub const Ledger = struct {
     }
 };
 
+// ---------------------------------------------------------------------------
+// Append-only ledger log
+//
+// `record` / `observe` append one JSON line under an exclusive file lock, so a
+// write is O(1) and concurrent processes cannot lose each other's records. The
+// `Ledger` the policy consumes is folded from the log when it is read.
+// ---------------------------------------------------------------------------
+
+/// Events older than this still count toward the totals but are dropped from the
+/// in-memory `events` slice (rebalance only needs recent demand).
+pub const event_window_days: i64 = 14;
+
+pub const LogRecord = struct {
+    t: []const u8 = "", // "e" = event, "o" = observe
+    ts: i64 = 0,
+    bucket: []const u8 = "",
+    model: []const u8 = "",
+    class: []const u8 = "",
+    in_tok: u64 = 0,
+    out_tok: u64 = 0,
+    cost: f64 = 0,
+    remaining: ?u64 = null,
+    limit: ?u64 = null,
+    reset_at: i64 = 0,
+};
+
+fn exists(io: std.Io, path: []const u8) bool {
+    std.Io.Dir.cwd().access(io, path, .{}) catch return false;
+    return true;
+}
+
+/// Append one record as a line: locked, then seek to end. O(1), race-free.
+pub fn appendRecord(allocator: std.mem.Allocator, io: std.Io, path: []const u8, rec: LogRecord) !void {
+    const line = try std.json.Stringify.valueAlloc(allocator, rec, .{});
+    const dir = std.Io.Dir.cwd();
+    if (std.fs.path.dirname(path)) |d| try dir.createDirPath(io, d);
+    const f = try dir.createFile(io, path, .{ .truncate = false, .lock = .exclusive });
+    defer f.close(io);
+    const size = (try f.stat(io)).size;
+    var buf: [8192]u8 = undefined;
+    var w = f.writer(io, &buf);
+    try w.seekTo(size);
+    try w.interface.writeAll(line);
+    try w.interface.writeAll("\n");
+    try w.flush();
+}
+
+fn addCost(states: *std.ArrayList(BucketState), allocator: std.mem.Allocator, id: []const u8, cost: f64, recent: bool) !void {
+    for (states.items) |*s| {
+        if (std.mem.eql(u8, s.id, id)) {
+            s.spent_usd += cost;
+            if (recent) s.spent_7d_usd += cost;
+            return;
+        }
+    }
+    try states.append(allocator, .{
+        .id = id,
+        .spent_usd = cost,
+        .spent_7d_usd = if (recent) cost else 0,
+    });
+}
+
+/// Fold the log (+ a one-time migration of the old data/ledger.json) into the
+/// view the policy engine consumes.
+pub fn loadLog(allocator: std.mem.Allocator, io: std.Io, log_path: []const u8, legacy_path: []const u8, now: i64) !Ledger {
+    if (!exists(io, log_path)) {
+        if (readJson(Ledger, allocator, io, legacy_path)) |old| {
+            for (old.events) |e| {
+                try appendRecord(allocator, io, log_path, .{
+                    .t = "e", .ts = e.ts, .bucket = e.bucket, .model = e.model,
+                    .class = e.class, .in_tok = e.in_tok, .out_tok = e.out_tok, .cost = e.cost,
+                });
+            }
+            for (old.observed) |o| {
+                try appendRecord(allocator, io, log_path, .{
+                    .t = "o", .ts = now, .model = o.model,
+                    .remaining = o.remaining, .limit = o.limit, .reset_at = o.reset_at,
+                });
+            }
+        } else |_| {}
+    }
+
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, log_path, allocator, std.Io.Limit.limited(256 << 20)) catch return .{};
+
+    var events = std.ArrayList(Event).empty;
+    var states = std.ArrayList(BucketState).empty;
+    var observed = std.ArrayList(Observed).empty;
+
+    const cutoff = now - event_window_days * 86400;
+    const week_ago = now - 7 * 86400;
+
+    var it = std.mem.splitScalar(u8, bytes, '\n');
+    while (it.next()) |line| {
+        if (line.len == 0) continue;
+        const parsed = std.json.parseFromSlice(LogRecord, allocator, line, .{ .ignore_unknown_fields = true }) catch continue;
+        const r = parsed.value;
+        if (std.mem.eql(u8, r.t, "e")) {
+            try addCost(&states, allocator, r.bucket, r.cost, r.ts >= week_ago);
+            if (r.ts >= cutoff) {
+                try events.append(allocator, .{
+                    .ts = r.ts, .bucket = r.bucket, .model = r.model, .class = r.class,
+                    .in_tok = r.in_tok, .out_tok = r.out_tok, .cost = r.cost,
+                });
+            }
+        } else if (std.mem.eql(u8, r.t, "o")) {
+            var found = false;
+            for (observed.items) |*o| {
+                if (std.mem.eql(u8, o.model, r.model)) {
+                    o.remaining = r.remaining;
+                    o.limit = r.limit;
+                    o.reset_at = r.reset_at;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) try observed.append(allocator, .{
+                .model = r.model, .remaining = r.remaining, .limit = r.limit, .reset_at = r.reset_at,
+            });
+        }
+    }
+
+    return .{
+        .updated_at = now,
+        .buckets = states.items,
+        .observed = observed.items,
+        .events = events.items,
+    };
+}
+
 /// Read + parse a JSON file into T. Caller owns the arena; nothing is freed.
 pub fn readJson(comptime T: type, allocator: std.mem.Allocator, io: std.Io, path: []const u8) !T {
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, std.Io.Limit.limited(64 << 20));
@@ -241,4 +371,73 @@ test "ledger state defaults to zero for an unseen bucket" {
     const led = Ledger{};
     const st = led.state("nope");
     try std.testing.expectEqual(@as(f64, 0), st.spent_usd);
+}
+
+// ---------------------------------------------------------------------------
+// Append-only log
+// ---------------------------------------------------------------------------
+
+test "log: appends fold into bucket totals and observations" {
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const path = ".zig-cache/test-log-fold.ndjson";
+    std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+
+    try appendRecord(allocator, io, path, .{ .t = "e", .ts = 1000, .bucket = "a", .model = "m1", .cost = 1.5 });
+    try appendRecord(allocator, io, path, .{ .t = "e", .ts = 2000, .bucket = "a", .model = "m1", .cost = 0.5 });
+    try appendRecord(allocator, io, path, .{ .t = "e", .ts = 3000, .bucket = "b", .model = "m2", .cost = 2.0 });
+    try appendRecord(allocator, io, path, .{ .t = "o", .ts = 3000, .model = "m2", .remaining = 7, .limit = 50 });
+
+    const led = try loadLog(allocator, io, path, ".zig-cache/does-not-exist.json", 3000);
+    try std.testing.expectEqual(@as(usize, 3), led.events.len);
+    try std.testing.expectEqual(@as(f64, 2.0), led.state("a").spent_usd);
+    try std.testing.expectEqual(@as(f64, 2.0), led.state("b").spent_usd);
+    try std.testing.expectEqual(@as(f64, 4.0), led.state("a").spent_usd + led.state("b").spent_usd);
+    try std.testing.expectEqual(@as(usize, 1), led.observed.len);
+    try std.testing.expectEqual(@as(?u64, 7), led.observed[0].remaining);
+}
+
+test "log: the latest observation for a model wins" {
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const path = ".zig-cache/test-log-observe.ndjson";
+    std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(io, path) catch {};
+
+    try appendRecord(allocator, io, path, .{ .t = "o", .ts = 1, .model = "m", .remaining = 7, .limit = 50 });
+    try appendRecord(allocator, io, path, .{ .t = "o", .ts = 2, .model = "m", .remaining = 3, .limit = 50 });
+
+    const led = try loadLog(allocator, io, path, ".zig-cache/does-not-exist.json", 2);
+    try std.testing.expectEqual(@as(usize, 1), led.observed.len);
+    try std.testing.expectEqual(@as(?u64, 3), led.observed[0].remaining);
+}
+
+test "log: migrates a legacy ledger.json once" {
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const log = ".zig-cache/test-log-migrate.ndjson";
+    const legacy = ".zig-cache/test-log-migrate.json";
+    std.Io.Dir.cwd().deleteFile(io, log) catch {};
+    defer {
+        std.Io.Dir.cwd().deleteFile(io, log) catch {};
+        std.Io.Dir.cwd().deleteFile(io, legacy) catch {};
+    }
+
+    try writeJson(allocator, io, legacy, Ledger{
+        .buckets = &.{.{ .id = "a", .spent_usd = 0.25 }},
+        .events = &.{.{ .ts = 10, .bucket = "a", .model = "m", .class = "code", .cost = 0.25 }},
+        .observed = &.{.{ .model = "m", .remaining = 9, .limit = 50 }},
+    });
+
+    const led = try loadLog(allocator, io, log, legacy, 100);
+    try std.testing.expect(exists(io, log)); // migrated into the log
+    try std.testing.expectEqual(@as(f64, 0.25), led.state("a").spent_usd);
+    try std.testing.expectEqual(@as(usize, 1), led.observed.len);
 }
