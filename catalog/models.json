@@ -1,5 +1,5 @@
 {
- "generated_at": "2027-01-01T19:37:57+00:00",
+ "generated_at": "2027-01-01T20:06:34+00:00",
  "bedrock_region": "us-east-2",
  "counts": {
   "total": 66,
@@ -27,7 +27,8 @@
    ],
    "bucket": "alibaba_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "alibaba/qwen-plus",
@@ -44,7 +45,8 @@
    ],
    "bucket": "alibaba_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "alibaba/qwen3-coder-plus",
@@ -60,7 +62,8 @@
    ],
    "bucket": "alibaba_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "alibaba/qwen3-235b-a22b",
@@ -77,7 +80,8 @@
    ],
    "bucket": "alibaba_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "alibaba/qwen3-max",
@@ -94,7 +98,8 @@
    ],
    "bucket": "alibaba_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "bedrock/amazon.nova-micro-v1:0",
@@ -109,7 +114,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "bedrock/mistral.ministral-3-8b-instruct",
@@ -125,7 +131,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "bedrock/amazon.nova-lite-v1:0",
@@ -141,7 +148,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "bedrock/nvidia.nemotron-nano-3-30b",
@@ -157,7 +165,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "bedrock/amazon.nova-2-lite-v1:0",
@@ -173,7 +182,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "bedrock/openai.gpt-oss-20b-1:0",
@@ -189,7 +199,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 0.5
   },
   {
    "ref": "bedrock/qwen.qwen3-32b-v1:0",
@@ -205,7 +216,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "bedrock/openai.gpt-oss-120b-1:0",
@@ -222,7 +234,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 0.5
   },
   {
    "ref": "bedrock/amazon.nova-pro-v1:0",
@@ -239,7 +252,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "bedrock/qwen.qwen3-next-80b-a3b",
@@ -256,7 +270,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "bedrock/nvidia.nemotron-super-3-120b",
@@ -273,7 +288,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "bedrock/anthropic.claude-haiku-5-5",
@@ -290,7 +306,8 @@
    ],
    "bucket": "bedrock_spend",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 0.1
   },
   {
    "ref": "bedrock/openai.gpt-5.4",
@@ -306,7 +323,8 @@
    ],
    "bucket": "bedrock_spend",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 0.5
   },
   {
    "ref": "bedrock/moonshotai.kimi-k3.2-flash",
@@ -323,7 +341,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "bedrock/openai.gpt-5.6-luna",
@@ -340,7 +359,8 @@
    ],
    "bucket": "bedrock_spend",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 0.5
   },
   {
    "ref": "bedrock/deepseek.v3.2",
@@ -357,7 +377,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 0.5
   },
   {
    "ref": "bedrock/minimax.minimax-m2.5",
@@ -374,7 +395,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "bedrock/openai.gpt-5.5",
@@ -391,7 +413,8 @@
    ],
    "bucket": "bedrock_spend",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 0.5
   },
   {
    "ref": "bedrock/qwen.qwen3-235b-a22b-2507-v1:0",
@@ -408,7 +431,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "bedrock/zai.glm-5.3",
@@ -425,7 +449,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "bedrock/zai.glm-5.4",
@@ -442,7 +467,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "bedrock/mistral.mistral-large-3-675b-instruct",
@@ -459,7 +485,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "bedrock/moonshotai.kimi-k3.1",
@@ -476,7 +503,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "bedrock/xai.grok-4.6",
@@ -493,7 +521,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "bedrock/xai.grok-4.7",
@@ -510,7 +539,8 @@
    ],
    "bucket": "bedrock_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "bedrock/anthropic.claude-sonnet-5",
@@ -527,7 +557,8 @@
    ],
    "bucket": "bedrock_spend",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 0.1
   },
   {
    "ref": "bedrock/openai.gpt-5.6-terra",
@@ -544,7 +575,8 @@
    ],
    "bucket": "bedrock_spend",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 0.5
   },
   {
    "ref": "bedrock/openai.gpt-6-sol",
@@ -561,7 +593,8 @@
    ],
    "bucket": "bedrock_spend",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 0.5
   },
   {
    "ref": "bedrock/openai.gpt-6.2-sol",
@@ -578,7 +611,8 @@
    ],
    "bucket": "bedrock_spend",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 0.5
   },
   {
    "ref": "bedrock/anthropic.claude-sonnet-5-6",
@@ -595,7 +629,8 @@
    ],
    "bucket": "bedrock_spend",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 0.1
   },
   {
    "ref": "bedrock/openai.gpt-6.1-terra",
@@ -612,7 +647,8 @@
    ],
    "bucket": "bedrock_spend",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 0.5
   },
   {
    "ref": "bedrock/openai.gpt-6.3-astra",
@@ -628,7 +664,8 @@
    ],
    "bucket": "bedrock_spend",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 0.5
   },
   {
    "ref": "bedrock/anthropic.claude-opus-5-5",
@@ -644,7 +681,8 @@
    ],
    "bucket": "bedrock_spend",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 0.1
   },
   {
    "ref": "bedrock/anthropic.claude-opus-5-6",
@@ -660,7 +698,8 @@
    ],
    "bucket": "bedrock_spend",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 0.1
   },
   {
    "ref": "gemini/gemini-2.5-flash-lite",
@@ -676,7 +715,8 @@
    ],
    "bucket": "gemini_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "gemini/gemini-3-flash",
@@ -693,7 +733,8 @@
    ],
    "bucket": "gemini_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "gemini/gemini-3-pro",
@@ -710,7 +751,8 @@
    ],
    "bucket": "gemini_credit",
    "price_known": false,
-   "source": "static:estimated"
+   "source": "static:estimated",
+   "cache_read": 1.0
   },
   {
    "ref": "openrouter/prime-intellect/intellect-4:free",
@@ -950,7 +992,8 @@
    ],
    "bucket": "openrouter_cash",
    "price_known": true,
-   "source": "live:openrouter"
+   "source": "live:openrouter",
+   "cache_read": 1.0
   },
   {
    "ref": "openrouter/deepseek/deepseek-v4.1-flash",
@@ -967,7 +1010,8 @@
    ],
    "bucket": "openrouter_cash",
    "price_known": true,
-   "source": "live:openrouter"
+   "source": "live:openrouter",
+   "cache_read": 0.5
   },
   {
    "ref": "openrouter/google/gemini-3.1-flash-lite",
@@ -984,7 +1028,8 @@
    ],
    "bucket": "openrouter_cash",
    "price_known": true,
-   "source": "live:openrouter"
+   "source": "live:openrouter",
+   "cache_read": 1.0
   },
   {
    "ref": "openrouter/anthropic/claude-haiku-5.5",
@@ -1001,7 +1046,8 @@
    ],
    "bucket": "openrouter_cash",
    "price_known": true,
-   "source": "live:openrouter"
+   "source": "live:openrouter",
+   "cache_read": 0.1
   },
   {
    "ref": "openrouter/moonshotai/kimi-k3.2-flash",
@@ -1018,7 +1064,8 @@
    ],
    "bucket": "openrouter_cash",
    "price_known": true,
-   "source": "live:openrouter"
+   "source": "live:openrouter",
+   "cache_read": 1.0
   },
   {
    "ref": "openrouter/openai/gpt-5.6-luna",
@@ -1035,7 +1082,8 @@
    ],
    "bucket": "openrouter_cash",
    "price_known": true,
-   "source": "live:openrouter"
+   "source": "live:openrouter",
+   "cache_read": 0.5
   },
   {
    "ref": "openrouter/meta/muse-glimmer-1.5",
@@ -1052,7 +1100,8 @@
    ],
    "bucket": "openrouter_cash",
    "price_known": true,
-   "source": "live:openrouter"
+   "source": "live:openrouter",
+   "cache_read": 1.0
   },
   {
    "ref": "openrouter/google/gemini-helium",
@@ -1069,7 +1118,8 @@
    ],
    "bucket": "openrouter_cash",
    "price_known": true,
-   "source": "live:openrouter"
+   "source": "live:openrouter",
+   "cache_read": 1.0
   },
   {
    "ref": "openrouter/anthropic/claude-sonnet-5.6",
@@ -1086,7 +1136,8 @@
    ],
    "bucket": "openrouter_cash",
    "price_known": true,
-   "source": "live:openrouter"
+   "source": "live:openrouter",
+   "cache_read": 0.1
   },
   {
    "ref": "openrouter/openai/gpt-6.1-terra",
@@ -1103,7 +1154,8 @@
    ],
    "bucket": "openrouter_cash",
    "price_known": true,
-   "source": "live:openrouter"
+   "source": "live:openrouter",
+   "cache_read": 0.5
   }
  ]
 }
