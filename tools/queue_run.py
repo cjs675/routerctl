@@ -33,7 +33,9 @@ DEFAULT_ROUTER = ROOT / "zig-out" / "bin" / "router"
 
 
 def router(binary: Path, *args: str) -> str:
-    out = subprocess.run([str(binary), *args], capture_output=True, text=True)
+    # cwd matters: the engine resolves catalog/ and data/ relative to the working
+    # directory, so this has to work from any directory.
+    out = subprocess.run([str(binary), *args], capture_output=True, text=True, cwd=str(ROOT))
     if out.returncode != 0:
         raise SystemExit(f"router {' '.join(args)} failed: {out.stderr.strip()}")
     return out.stdout
@@ -49,7 +51,8 @@ def next_jobs(binary: Path) -> list[dict]:
 def dispatch(cmd: str, job: dict) -> dict:
     """Run the dispatcher, handing it the job on stdin."""
     proc = subprocess.run(
-        cmd, shell=True, input=json.dumps(job), capture_output=True, text=True
+        cmd, shell=True, input=json.dumps(job), capture_output=True, text=True,
+        cwd=str(ROOT),
     )
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or proc.stdout or "non-zero exit").strip()[:200])
