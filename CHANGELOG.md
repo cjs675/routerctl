@@ -68,6 +68,13 @@ queue's spend is correct, not a regression.
 
 ### Fixed
 
+- **`routerctl install` never installed `router`.** The docs tell you to run
+  `router pick`, `router ledger`, `router queue`, and so on, but the installer only
+  put `routerctl` on PATH. So whatever stale `router` was already there won -- on
+  this machine a symlink to the untracked, misnamed `cli.ts` binary from the
+  original zigRoute iteration, which answers `router queue list` with a TUI and
+  `error: NoCatalog`. `install` now links the engine too, is idempotent, and
+  `install --remove` removes both.
 - **`routerctl` rejected the new commands.** `queue` and `backtest` were not in its
   passthrough set, so `routerctl queue list` failed with an argparse error even
   though the docs pointed at it. The control plane now passes through the whole
