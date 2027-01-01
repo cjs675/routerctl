@@ -8,7 +8,7 @@ That matters more than it sounds. Colour used to be hardcoded 4-bit ANSI at ever
 call site, with no way to turn it off, so ``routerctl doctor > file`` wrote raw
 escape bytes into the file. Now:
 
-* ``NO_COLOR`` (any value) disables colour, per no-color.org.
+* ``NO_COLOR`` (when set and non-empty) disables colour, per no-color.org.
 * A non-TTY stdout disables colour, so pipes and logs stay clean.
 * ``--color=always|never|auto`` overrides both, for when you know better.
 * ``TERM=dumb`` disables colour.
@@ -141,7 +141,8 @@ def _wants_color(mode: str) -> bool:
         return False
     if mode == "always":
         return True
-    if os.environ.get("NO_COLOR") is not None:
+    # per no-color.org: honour NO_COLOR when present and non-empty
+    if os.environ.get("NO_COLOR"):
         return False
     if os.environ.get("TERM") == "dumb":
         return False
@@ -167,6 +168,13 @@ def _nearest_basic(rgb: tuple[int, int, int]) -> int:
     return best
 
 
+def _basic_sgr(rgb: tuple[int, int, int], bg: bool = False) -> int:
+    """Valid 16-colour SGR parameter: 30-37/90-97 for fg, 40-47/100-107 for bg."""
+    idx = _nearest_basic(rgb)
+    base = (100 if idx >= 8 else 40) if bg else (90 if idx >= 8 else 30)
+    return base + (idx % 8)
+
+
 def _nearest_256(rgb: tuple[int, int, int]) -> int:
     r, g, b = rgb
 
@@ -187,17 +195,25 @@ class Painter:
 
     def __init__(self, theme: Theme, mode: str = "auto"):
         self.theme = theme
+        self.mode = mode
         self.enabled = _wants_color(mode)
+        self.depth = self._depth()
+
+    def _depth(self) -> int:
         if not self.enabled:
-            self.depth = 0
-        elif theme.name == "Terminal":
-            self.depth = 1
-        elif _truecolor():
-            self.depth = 3
-        elif _has_256():
-            self.depth = 2
-        else:
-            self.depth = 1
+            return 0
+        if self.theme.name == "Terminal":
+            return 1
+        if _truecolor():
+            return 3
+        if _has_256():
+            return 2
+        return 1
+
+    def set_theme(self, theme: Theme) -> None:
+        """Swap the active theme without changing the configured colour mode."""
+        self.theme = theme
+        self.depth = self._depth()
 
     # -- codes -------------------------------------------------------------
     def fg(self, role: str) -> str:
@@ -210,7 +226,7 @@ class Painter:
             return f"\033[38;2;{rgb[0]};{rgb[1]};{rgb[2]}m"
         if self.depth == 2:
             return f"\033[38;5;{_nearest_256(rgb)}m"
-        return f"\033[{30 + _nearest_basic(rgb)}m"
+        return f"\033[{_basic_sgr(rgb, bg=False)}m"
 
     def bg(self, role: str) -> str:
         if not self.enabled:
@@ -222,7 +238,7 @@ class Painter:
             return f"\033[48;2;{rgb[0]};{rgb[1]};{rgb[2]}m"
         if self.depth == 2:
             return f"\033[48;5;{_nearest_256(rgb)}m"
-        return f"\033[{40 + _nearest_basic(rgb)}m"
+        return f"\033[{_basic_sgr(rgb, bg=True)}m"
 
     def paint(self, text: str, role: str = "fg", bold: bool = False, dim: bool = False) -> str:
         if not self.enabled or not text:
@@ -276,4 +292,14 @@ def configure(mode: str = "auto", theme_name: str | None = None) -> Painter:
     if theme is None:
         theme = load_theme()
     _painter = Painter(theme, mode)
+    return _painter
+
+
+def set_theme(theme: Theme) -> Painter:
+    """Switch the live painter to another theme, keeping its colour mode."""
+    global _painter
+    if _painter is None:
+        _painter = Painter(theme)
+    else:
+        _painter.set_theme(theme)
     return _painter
