@@ -67,6 +67,10 @@ pub const Constraints = struct {
     est: Est,
     bar: u8,
     require_fit: bool = true,
+    /// Seconds since the session model was last used. A provider's prompt cache
+    /// expires, so affinity is only worth holding while the prefix is plausibly
+    /// warm. null means "assume warm".
+    idle_seconds: ?i64 = null,
 };
 
 pub fn nowSec(io: std.Io) i64 {
@@ -233,6 +237,7 @@ pub const SwapReason = enum {
     exhausted,
     below_bar,
     unavailable,
+    cache_cold,
 
     pub fn toString(self: SwapReason) []const u8 {
         return @tagName(self);
@@ -266,9 +271,14 @@ pub fn planTurn(
 
     const drain_pct: f64 = @floatFromInt(reg.drain_threshold);
 
+    // A provider's prompt cache expires. Once a session has been idle past that,
+    // affinity protects nothing, and holding it would just refuse the cheapest
+    // model for no benefit.
+    const cache_cold = if (c.idle_seconds) |idle| idle > reg.cache_ttl_seconds else false;
+
     // 1) Affinity: keep the current model while it is healthy, so we do not
     //    churn models mid-conversation.
-    if (session_ref.len > 0) {
+    if (session_ref.len > 0 and !cache_cold) {
         for (r) |ch| {
             if (!std.mem.eql(u8, ch.model.ref, session_ref)) continue;
             const pct = utilization(reg, ledger, ch.bucket, now);
@@ -322,7 +332,7 @@ pub fn planTurn(
     const pct = utilization(reg, ledger, choice.bucket, now);
     return TurnPlan{
         .action = .swap,
-        .reason = classifySwap(models, reg, ledger, session_ref, r),
+        .reason = if (cache_cold) SwapReason.cache_cold else classifySwap(models, reg, ledger, session_ref, r),
         .choice = choice,
         .utilization_pct = pct,
         .warn_level = if (pct) |p| warnLevel(reg, p) else 0,
@@ -677,6 +687,32 @@ test "rebalance falls back to the heuristic with no history" {
 
 fn tBucket(id: []const u8, kind: cat.Kind, granted: ?f64) cat.Bucket {
     return .{ .id = id, .provider = "p", .kind = kind, .granted_usd = granted };
+}
+
+test "affinity is dropped once the prompt cache would be cold" {
+    const models = [_]cat.Model{
+        .{ .ref = "p/session", .provider = "p", .id = "session", .in = 5.0, .out = 5.0, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
+        .{ .ref = "p/cheap", .provider = "p", .id = "cheap", .in = 0.1, .out = 0.1, .cap = 80, .classes = &.{"hard"}, .bucket = "cash" },
+    };
+    const buckets = [_]cat.Bucket{tBucket("cash", .cash, 100)};
+    const reg = cat.Registry{ .buckets = &buckets, .cache_ttl_seconds = 300 };
+    const led = cat.Ledger{};
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    // Warm: an idle gap inside the TTL keeps the 5x dearer session model,
+    // because re-prefilling would cost more than the model saves.
+    const warm = (try planTurn(arena.allocator(), &models, &reg, &led, 0, null, "p/session",
+        .{ .class = .hard, .est = Est.fixed(1000, 100), .bar = 80, .idle_seconds = 10 })).?;
+    try std.testing.expectEqual(TurnAction.keep, warm.action);
+    try std.testing.expectEqualStrings("p/session", warm.choice.model.ref);
+
+    // Cold: past the TTL there is no cache left to protect, so take the cheap one.
+    const cold = (try planTurn(arena.allocator(), &models, &reg, &led, 0, null, "p/session",
+        .{ .class = .hard, .est = Est.fixed(1000, 100), .bar = 80, .idle_seconds = 600 })).?;
+    try std.testing.expectEqual(TurnAction.swap, cold.action);
+    try std.testing.expectEqual(SwapReason.cache_cold, cold.reason);
+    try std.testing.expectEqualStrings("p/cheap", cold.choice.model.ref);
 }
 
 test "planTurn keeps the session model while it is healthy (no churn)" {
