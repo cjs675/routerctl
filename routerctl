@@ -249,6 +249,8 @@ HELP = f"""{C['b']}commands{C['r']}
   <text>            chat (routed automatically per task)
   /model            open the model picker (provider -> model -> api key)
   /unpin            clear the pinned model, back to automatic routing
+  /session          show the model this conversation is using
+  /new              start a fresh session (drop model affinity)
   /head             cheapest model clearing the head bar
   /pick <task>      classify a task and show the chosen model
   /pool             best model per task class
@@ -305,6 +307,16 @@ def repl(keep_alive: bool) -> None:
         if line == "/reset":
             history.clear()
             say("conversation cleared")
+            continue
+        if line == "/session":
+            print(router("session"))
+            continue
+        if line == "/new":
+            try:
+                (ROOT / "data" / "session.json").unlink(missing_ok=True)
+            except Exception:
+                pass
+            say("session cleared - your next message starts on a freshly routed model")
             continue
         if line == "/model":
             cmd_pick([])
