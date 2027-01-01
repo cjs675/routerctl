@@ -1,207 +1,991 @@
 <!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>routerctl // 2027 3D Neural Shader Visualizer</title>
-  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+  <title>routerctl - spend-aware model routing</title>
+  <meta name="description" content="Route to the cheapest model that clears the bar, and burn expiring credit first." />
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;600;800&family=Orbitron:wght@500;700;900&display=swap');
-    
+    :root {
+      --ink: #141816;
+      --ink-2: #1b211d;
+      --ink-3: #222924;
+      --line: #39413b;
+      --line-soft: #2c342f;
+      --paper: #e9e4d8;
+      --paper-dim: #c9c4b8;
+      --muted: #9a9c90;
+      --accent: #c99a76;
+      --sage: #9aae97;
+      --slate: #93a7b0;
+      --clay: #c9867c;
+      --font-sans: "Avenir Next", "Segoe UI", "Noto Sans", sans-serif;
+      --font-serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+      --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+      --radius: 12px;
+      --control-radius: 6px;
+      --ease: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    * { box-sizing: border-box; }
+
+    html { scroll-behavior: smooth; }
+
     body {
-      font-family: 'JetBrains Mono', monospace;
-      background-color: #020617;
-      color: #f8fafc;
+      margin: 0;
+      background:
+        radial-gradient(1100px 620px at 82% -10%, rgba(201, 154, 118, 0.09), transparent 62%),
+        radial-gradient(800px 500px at -10% 30%, rgba(147, 167, 176, 0.05), transparent 64%),
+        var(--ink);
+      color: var(--paper);
+      font-family: var(--font-sans);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
       overflow-x: hidden;
+    }
+
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      opacity: 0.035;
+      z-index: 40;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
+    }
+
+    a { color: inherit; text-decoration: none; }
+
+    .wrap {
+      width: min(1180px, calc(100% - 48px));
+      margin: 0 auto;
+    }
+
+    nav {
+      height: 68px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      border-bottom: 1px solid var(--line-soft);
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 11px;
+      font-family: var(--font-mono);
+      font-size: 15px;
+      letter-spacing: -0.02em;
+      color: var(--paper);
+    }
+
+    .brand-mark {
+      width: 18px;
+      height: 18px;
+      border: 1px solid var(--accent);
+      border-radius: 4px;
+      position: relative;
+    }
+
+    .brand-mark::after {
+      content: "";
+      position: absolute;
+      left: 4px;
+      right: 4px;
+      top: 7px;
+      height: 1px;
+      background: var(--accent);
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 28px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .nav-links a {
+      transition: color 180ms var(--ease);
+    }
+
+    .nav-links a:hover { color: var(--paper); }
+
+    .nav-meta {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    header.hero {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+      gap: clamp(32px, 6vw, 84px);
+      align-items: center;
+      padding: clamp(56px, 8vw, 108px) 0 clamp(64px, 8vw, 104px);
+    }
+
+    .eyebrow {
+      margin: 0 0 22px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--accent);
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(42px, 5.4vw, 72px);
+      line-height: 1.03;
+      letter-spacing: -0.045em;
+      font-weight: 600;
+      color: var(--paper);
+    }
+
+    .lede {
+      margin: 28px 0 0;
+      max-width: 34ch;
+      font-size: clamp(17px, 1.5vw, 20px);
+      line-height: 1.55;
+      color: var(--paper-dim);
+    }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+      margin-top: 36px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 44px;
+      padding: 0 18px;
+      border-radius: var(--control-radius);
+      font-size: 14px;
+      font-weight: 600;
+      transition: transform 180ms var(--ease), background-color 180ms var(--ease), border-color 180ms var(--ease), color 180ms var(--ease);
+    }
+
+    .btn:active { transform: translateY(1px) scale(0.985); }
+
+    .btn-primary {
+      background: var(--paper);
+      color: var(--ink);
+      border: 1px solid var(--paper);
+    }
+
+    .btn-primary:hover { background: #f4f0e6; border-color: #f4f0e6; }
+
+    .btn-ghost {
+      color: var(--paper-dim);
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.015);
+      font-family: var(--font-mono);
+      font-weight: 400;
+      font-size: 12.5px;
+    }
+
+    .btn-ghost:hover { border-color: var(--accent); color: var(--paper); }
+
+    .btn .arrow {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      opacity: 0.75;
+    }
+
+    /* Double-bezel terminal shell */
+    .stage {
+      padding: 8px;
+      border: 1px solid var(--line-soft);
+      border-radius: calc(var(--radius) + 6px);
+      background: rgba(255, 255, 255, 0.018);
+    }
+
+    .terminal {
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--ink);
+      overflow: hidden;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    }
+
+    .term-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      height: 38px;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--line-soft);
+      background: var(--ink-2);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+
+    .term-dots { display: flex; gap: 7px; }
+
+    .term-dots span {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--line);
+    }
+
+    .term-head {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 18px;
+      padding: 18px 18px 14px;
+    }
+
+    .wordmark {
+      font-family: var(--font-mono);
+      font-size: 22px;
+      font-weight: 600;
+      letter-spacing: -0.04em;
+      color: var(--paper);
+      line-height: 1;
+    }
+
+    .wordmark span { color: var(--accent); }
+
+    #ribbon {
+      width: 100%;
+      height: 64px;
+      display: block;
+      opacity: 0.92;
+    }
+
+    .term-status {
+      text-align: right;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      line-height: 1.5;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .term-status strong {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--paper-dim);
+      font-weight: 400;
+    }
+
+    .term-status strong::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--sage);
+      box-shadow: 0 0 0 3px rgba(154, 174, 151, 0.12);
+    }
+
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      padding: 0 14px 10px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .tab {
+      padding: 4px 9px;
+      border-radius: 4px;
+    }
+
+    .tab.active {
+      background: var(--ink-3);
+      color: var(--accent);
+    }
+
+    .pane-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      border-top: 1px solid var(--line-soft);
+      min-height: 212px;
+    }
+
+    .pane { padding: 14px 16px; }
+
+    .pane + .pane { border-left: 1px solid var(--line-soft); }
+
+    .pane-title {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 12px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+
+    .provider {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 2px 12px;
+      padding: 9px 10px;
+      border-radius: 6px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+    }
+
+    .provider.selected {
+      background: var(--ink-3);
+      box-shadow: inset 2px 0 0 var(--accent);
+    }
+
+    .provider .name { color: var(--paper); }
+    .provider .count { color: var(--muted); }
+    .provider .note { color: var(--muted); font-size: 10px; grid-column: 1 / -1; }
+
+    .dot-sage { color: var(--sage); }
+    .dot-accent { color: var(--accent); }
+    .dot-slate { color: var(--slate); }
+
+    .inspector-row {
+      display: grid;
+      grid-template-columns: 78px 1fr;
+      gap: 8px;
+      padding: 5px 0;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+
+    .inspector-row span:last-child { color: var(--paper-dim); }
+
+    .term-foot {
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+      padding: 9px 16px;
+      border-top: 1px solid var(--line-soft);
+      background: var(--ink-2);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--muted);
+    }
+
+    .term-foot b { color: var(--accent); font-weight: 500; }
+
+    section {
+      padding: clamp(64px, 8vw, 108px) 0;
+      border-top: 1px solid var(--line-soft);
+    }
+
+    .section-head {
+      max-width: 640px;
+      margin-bottom: 48px;
+    }
+
+    h2 {
+      margin: 0;
+      font-size: clamp(28px, 3.5vw, 44px);
+      line-height: 1.1;
+      letter-spacing: -0.035em;
+      font-weight: 600;
+    }
+
+    .section-head p {
+      margin: 16px 0 0;
+      color: var(--muted);
+      max-width: 54ch;
+    }
+
+    .split {
+      display: grid;
+      grid-template-columns: 0.9fr 1.1fr;
+      gap: clamp(32px, 6vw, 88px);
+      align-items: start;
+    }
+
+    .quote {
+      font-family: var(--font-serif);
+      font-size: clamp(26px, 3.2vw, 40px);
+      line-height: 1.22;
+      letter-spacing: -0.015em;
+      color: var(--paper);
       margin: 0;
     }
-    
-    .font-orbitron { font-family: 'Orbitron', sans-serif; }
 
-    canvas.webgl-bg {
-      position: fixed;
-      top: 0; left: 0; width: 100vw; height: 100vh;
-      z-index: -1;
-      pointer-events: none;
+    .quote em { color: var(--accent); font-style: italic; }
+
+    .quote-note {
+      margin-top: 20px;
+      color: var(--muted);
+      font-size: 14px;
+      max-width: 38ch;
     }
 
-    .glass-panel {
-      background: rgba(15, 23, 42, 0.75);
-      backdrop-filter: blur(20px);
-      border: 1px solid rgba(6, 182, 212, 0.3);
-      box-shadow: 0 0 40px rgba(0, 0, 0, 0.9), inset 0 1px 1px rgba(255, 255, 255, 0.1);
+    .steps { border-top: 1px solid var(--line); }
+
+    .step {
+      display: grid;
+      grid-template-columns: 36px 1fr;
+      gap: 16px;
+      padding: 22px 0;
+      border-bottom: 1px solid var(--line-soft);
     }
 
-    .glow-cyan { text-shadow: 0 0 15px rgba(6, 182, 212, 0.8); }
-    .glow-purple { text-shadow: 0 0 15px rgba(168, 85, 247, 0.8); }
+    .step-index {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--accent);
+      padding-top: 3px;
+    }
+
+    .step h3 {
+      margin: 0 0 6px;
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .step p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 14px;
+      max-width: 52ch;
+    }
+
+    .theme-section { padding-bottom: clamp(72px, 9vw, 120px); }
+
+    .themes-layout {
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: clamp(28px, 5vw, 72px);
+      align-items: start;
+    }
+
+    .theme-list { border-top: 1px solid var(--line); }
+
+    .theme-row {
+      width: 100%;
+      display: grid;
+      grid-template-columns: minmax(90px, 0.7fr) 1fr auto;
+      align-items: center;
+      gap: 18px;
+      padding: 16px 2px;
+      border: 0;
+      border-bottom: 1px solid var(--line-soft);
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      text-align: left;
+      cursor: pointer;
+      transition: color 180ms var(--ease), padding-left 220ms var(--ease);
+    }
+
+    .theme-row:hover { color: var(--paper); padding-left: 8px; }
+
+    .theme-row[aria-pressed="true"] { color: var(--paper); padding-left: 8px; }
+
+    .swatches { display: flex; gap: 5px; }
+
+    .swatches i {
+      display: block;
+      width: 18px;
+      height: 18px;
+      border-radius: 4px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .theme-meta { font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; }
+
+    .theme-card {
+      position: sticky;
+      top: 24px;
+      padding: 8px;
+      border: 1px solid var(--line-soft);
+      border-radius: calc(var(--radius) + 6px);
+      background: rgba(255, 255, 255, 0.018);
+    }
+
+    .theme-preview {
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--ink-2);
+      padding: 20px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--muted);
+      transition: background-color 420ms var(--ease), border-color 420ms var(--ease);
+    }
+
+    .preview-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 6px 0;
+    }
+
+    .preview-title { color: var(--paper); margin-bottom: 12px; }
+
+    .preview-accent { color: var(--accent); }
+    .preview-sage { color: var(--sage); }
+    .preview-slate { color: var(--slate); }
+
+    .theme-preview .bar {
+      height: 7px;
+      border-radius: 3px;
+      margin-top: 16px;
+      background: linear-gradient(90deg, var(--accent), var(--slate));
+      opacity: 0.75;
+    }
+
+    footer {
+      border-top: 1px solid var(--line);
+      padding: 44px 0 56px;
+    }
+
+    .footer-grid {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 32px;
+      flex-wrap: wrap;
+    }
+
+    .footer-note {
+      max-width: 44ch;
+      color: var(--muted);
+      font-size: 13px;
+      margin: 12px 0 0;
+    }
+
+    .footer-links {
+      display: flex;
+      gap: 24px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .footer-links a:hover { color: var(--accent); }
+
+    code.inline {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--paper-dim);
+    }
+
+    .reveal { opacity: 1; transform: none; }
+
+    .js .reveal {
+      opacity: 0;
+      transform: translateY(14px);
+      transition: opacity 700ms var(--ease), transform 700ms var(--ease);
+    }
+
+    .js .reveal.in { opacity: 1; transform: none; }
+
+    @media (max-width: 920px) {
+      header.hero, .split, .themes-layout { grid-template-columns: 1fr; }
+      .theme-card { position: static; }
+      .nav-meta { display: none; }
+      .pane-grid { grid-template-columns: 1fr; }
+      .pane + .pane { border-left: 0; border-top: 1px solid var(--line-soft); }
+    }
+
+    @media (max-width: 620px) {
+      .wrap { width: calc(100% - 32px); }
+      .nav-links { gap: 16px; }
+      header.hero { padding-top: 40px; }
+      .term-head { grid-template-columns: auto 1fr; }
+      #ribbon { display: none; }
+      .term-status { grid-column: 1 / -1; text-align: left; }
+      .btn { width: 100%; justify-content: center; }
+      .actions { align-items: stretch; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
+      .js .reveal { opacity: 1; transform: none; }
+    }
   </style>
 </head>
-<body class="min-h-screen p-6 md:p-12 relative">
-
-  <!-- WebGL 3D Cybernetic Shader Canvas -->
-  <canvas id="webgl-canvas" class="webgl-bg"></canvas>
-
-  <main class="max-w-6xl mx-auto space-y-8">
-    
-    <!-- Header -->
-    <header class="glass-panel rounded-2xl p-6 flex flex-col md:flex-row items-center justify-between gap-6">
-      <div class="flex items-center gap-4">
-        <div class="w-14 h-14 rounded-2xl bg-cyan-500/10 border border-cyan-500/40 flex items-center justify-center text-cyan-400 font-orbitron text-2xl font-black shadow-[0_0_25px_rgba(6,182,212,0.5)] animate-pulse">
-          ZR
-        </div>
-        <div>
-          <h1 class="font-orbitron text-3xl font-black tracking-wider glow-cyan text-cyan-400">ROUTERCTL 2027</h1>
-          <p class="text-xs text-slate-400 uppercase tracking-widest">Autonomous 3D Neural Shader Visualizer // Zig 0.17</p>
-        </div>
+<body>
+  <div class="wrap">
+    <nav>
+      <a class="brand" href="#" aria-label="routerctl home">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>routerctl</span>
+      </a>
+      <div class="nav-links">
+        <a href="https://cjs675.github.io/routerctl/cli/">CLI</a>
+        <a href="https://cjs675.github.io/routerctl/design/">Design</a>
+        <a href="https://github.com/cjs675/routerctl">GitHub</a>
       </div>
-      <div class="flex items-center gap-3">
-        <span class="px-3 py-1.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 flex items-center gap-2">
-          <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping"></span>
-          WEBGL SHADER ACTIVE
-        </span>
-      </div>
-    </header>
+      <span class="nav-meta">terminal-native</span>
+    </nav>
 
-    <!-- Interactive Grid -->
-    <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
-      
-      <!-- Controls -->
-      <div class="glass-panel rounded-2xl p-6 space-y-6">
-        <h2 class="font-orbitron text-lg font-bold text-cyan-400">Neural Dispatch Unit</h2>
-        <div class="space-y-4">
-          <div>
-            <label class="block text-xs uppercase tracking-wider text-slate-400 mb-2">Target Task</label>
-            <textarea id="task-input" rows="3" class="w-full bg-slate-950/80 border border-slate-800 rounded-xl p-3 text-sm text-slate-100 focus:outline-none focus:border-cyan-500">optimize WebGL matrix vertex shaders</textarea>
-          </div>
-          <button id="dispatch-btn" class="w-full py-3 bg-gradient-to-r from-cyan-600 via-blue-600 to-indigo-600 hover:opacity-95 text-white font-orbitron font-bold rounded-xl shadow-[0_0_25px_rgba(6,182,212,0.5)] transition-all cursor-pointer">
-            DISPATCH NEURAL ROUTE
+    <header class="hero">
+      <div>
+        <p class="eyebrow">Spend-aware model routing</p>
+        <h1>Route to what your dollars are worth.</h1>
+        <p class="lede">It picks the cheapest model that clears the bar, and burns expiring credit first.</p>
+        <div class="actions">
+          <a class="btn btn-primary" href="https://cjs675.github.io/routerctl/">
+            Read the docs <span class="arrow">-&gt;</span>
+          </a>
+          <button class="btn btn-ghost" id="copy-install" type="button">
+            ./routerctl install
           </button>
         </div>
       </div>
 
-      <!-- Live 3D Node Status -->
-      <div class="glass-panel rounded-2xl p-6 lg:col-span-2 flex flex-col justify-between space-y-6">
-        <h2 class="font-orbitron text-lg font-bold text-purple-400 glow-purple">Active HEAD Chain Node Telemetry</h2>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4" id="node-grid">
-          <!-- Populated by JS -->
-        </div>
-        <div class="bg-black/80 rounded-xl p-4 font-mono text-xs text-cyan-400 border border-cyan-500/20" id="telemetry-log">
-          [0.00ms] WebGL shader context initialized. Rotating 3D tensor mesh...
+      <div class="stage reveal" aria-label="routerctl dashboard preview">
+        <div class="terminal">
+          <div class="term-bar">
+            <div class="term-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+            <span>routerctl tui</span>
+            <span>Atelier</span>
+          </div>
+          <div class="term-head">
+            <div class="wordmark">router<span>ctl</span></div>
+            <canvas id="ribbon" width="640" height="128" aria-hidden="true"></canvas>
+            <div class="term-status">
+              <strong>proxy up</strong><br />
+              2 active
+            </div>
+          </div>
+          <div class="tabs" aria-hidden="true">
+            <span class="tab active">1 Providers 6</span>
+            <span class="tab">2 Models 66</span>
+            <span class="tab">3 Budgets 8</span>
+            <span class="tab">4 Queue 10</span>
+          </div>
+          <div class="pane-grid">
+            <div class="pane">
+              <div class="pane-title"><span>Providers 6</span><span>filter: credit</span></div>
+              <div class="provider selected">
+                <span class="name"><span class="dot-sage">o</span> bedrock</span>
+                <span class="count">34 models</span>
+                <span class="note">$100 credit - 2027-07-01 | flex</span>
+              </div>
+              <div class="provider">
+                <span class="name"><span class="dot-accent">o</span> openrouter</span>
+                <span class="count">24 models</span>
+                <span class="note">$4 cash / free tier | key set</span>
+              </div>
+              <div class="provider">
+                <span class="name"><span class="dot-slate">o</span> alibaba</span>
+                <span class="count">5 models</span>
+                <span class="note">$90 credit - 2027-04-01 | key set</span>
+              </div>
+            </div>
+            <div class="pane">
+              <div class="pane-title"><span>Provider bedrock</span><span>1 / 6</span></div>
+              <div class="inspector-row"><span>funding</span><span>$100 credit</span></div>
+              <div class="inspector-row"><span>expires</span><span>2027-07-01</span></div>
+              <div class="inspector-row"><span>flex</span><span>yes, ~50% off</span></div>
+              <div class="inspector-row"><span>auth</span><span>aws login</span></div>
+              <div class="inspector-row"><span>models</span><span>34 in catalog</span></div>
+            </div>
+          </div>
+          <div class="term-foot">
+            <span><b>jk</b> move</span>
+            <span><b>Space</b> toggle</span>
+            <span><b>/</b> find</span>
+            <span><b>^P</b> commands</span>
+            <span><b>t</b> theme</span>
+            <span><b>q</b> quit</span>
+          </div>
         </div>
       </div>
+    </header>
+  </div>
 
-    </div>
-
-  </main>
-
-  <!-- WebGL 3D Shader Script -->
-  <script>
-    const canvas = document.getElementById('webgl-canvas');
-    const gl = canvas.getContext('webgl');
-    if (!gl) alert('WebGL not supported!');
-
-    const vsSource = `
-      attribute vec4 aVertexPosition;
-      uniform mat4 uModelViewMatrix;
-      uniform mat4 uProjectionMatrix;
-      void main() {
-        gl_Position = uProjectionMatrix * uModelViewMatrix * aVertexPosition;
-      }
-    `;
-
-    const fsSource = `
-      precision mediump float;
-      uniform float uTime;
-      uniform vec2 uResolution;
-      void main() {
-        vec2 st = gl_FragCoord.xy / uResolution.xy;
-        vec3 color = vec3(0.02, 0.05, 0.15);
-        color += vec3(0.0, 0.3 * sin(st.x * 10.0 + uTime), 0.5 * cos(st.y * 10.0 + uTime));
-        gl_FragColor = vec4(color, 1.0);
-      }
-    `;
-
-    function initShader(gl, type, source) {
-      const shader = gl.createShader(type);
-      gl.shaderSource(shader, source);
-      gl.compileShader(shader);
-      return shader;
-    }
-
-    const shaderProgram = gl.createProgram();
-    gl.attachShader(shaderProgram, initShader(gl, gl.VERTEX_SHADER, vsSource));
-    gl.attachShader(shaderProgram, initShader(gl, gl.FRAGMENT_SHADER, fsSource));
-    gl.linkProgram(shaderProgram);
-    gl.useProgram(shaderProgram);
-
-    const positionBuffer = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
-      -1.0,  1.0,
-       1.0,  1.0,
-      -1.0, -1.0,
-       1.0, -1.0,
-    ]), gl.STATIC_DRAW);
-
-    const vertexPosition = gl.getAttribLocation(shaderProgram, 'aVertexPosition');
-    const uTimeLoc = gl.getUniformLocation(shaderProgram, 'uTime');
-    const uResLoc = gl.getUniformLocation(shaderProgram, 'uResolution');
-
-    function resize() {
-      canvas.width = window.innerWidth;
-      canvas.height = window.innerHeight;
-      gl.viewport(0, 0, canvas.width, canvas.height);
-    }
-    window.addEventListener('resize', resize);
-    resize();
-
-    let startTime = Date.now();
-    function render() {
-      const currentTime = (Date.now() - startTime) * 0.001;
-      gl.clearColor(0.0, 0.02, 0.06, 1.0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-
-      gl.useProgram(shaderProgram);
-      gl.uniform1f(uTimeLoc, currentTime);
-      gl.uniform2f(uResLoc, canvas.width, canvas.height);
-
-      gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
-      gl.vertexAttribPointer(vertexPosition, 2, gl.FLOAT, false, 0, 0);
-      gl.enableVertexAttribArray(vertexPosition);
-
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      requestAnimationFrame(render);
-    }
-    render();
-
-    // Node data
-    const nodes = [
-      { ref: "openrouter/deepseek/deepseek-v4.1-flash", tier: "HEAD #0", cost: "$0.05/M", status: "ONLINE" },
-      { ref: "openrouter/anthropic/claude-haiku-5.5", tier: "HEAD #1", cost: "$0.10/M", status: "STANDBY" },
-      { ref: "openrouter/meta/muse-ember-1.1", tier: "HEAD #2", cost: "$0.07/M", status: "STANDBY" },
-      { ref: "opencode/deepseek-v4.1-flash-free", tier: "FREE", cost: "$0.00", status: "FALLBACK" }
-    ];
-
-    const nodeGrid = document.getElementById('node-grid');
-    nodes.forEach((n, i) => {
-      const card = document.createElement('div');
-      card.className = `p-4 rounded-xl border ${i === 0 ? 'bg-cyan-500/10 border-cyan-500/50 shadow-[0_0_15px_rgba(6,182,212,0.3)]' : 'bg-slate-900/50 border-slate-800'}`;
-      card.innerHTML = `
-        <div class="flex justify-between text-xs font-bold text-cyan-400">
-          <span>${n.tier}</span>
-          <span class="text-emerald-400">${n.status}</span>
+  <section>
+    <div class="wrap">
+      <div class="split">
+        <div class="reveal">
+          <p class="quote">Every dollar has a different weight. <em>Route by what it would cost to waste.</em></p>
+          <p class="quote-note">Cash, expiring credits and subscriptions are not the same money. A single shadow price puts them on one scale.</p>
         </div>
-        <div class="text-xs text-slate-200 mt-2 font-mono truncate">${n.ref}</div>
-        <div class="text-[10px] text-slate-400 mt-1">Cost: ${n.cost}</div>
-      `;
-      nodeGrid.appendChild(card);
+        <div class="steps reveal">
+          <div class="step">
+            <div class="step-index">01</div>
+            <div>
+              <h3>Expiry-first by default</h3>
+              <p>Prepaid credit that disappears on a date is spent before cash, while it still has somewhere useful to go.</p>
+            </div>
+          </div>
+          <div class="step">
+            <div class="step-index">02</div>
+            <div>
+              <h3>Capability has a floor</h3>
+              <p>Cheap is only allowed when the model clears the task bar. Head turns get the strongest affordable model.</p>
+            </div>
+          </div>
+          <div class="step">
+            <div class="step-index">03</div>
+            <div>
+              <h3>Flex and batch, per provider</h3>
+              <p>Deferrable work waits for off-peak pricing, with deadlines that can pull it back out when the window is too tight.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="theme-section">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <h2>A quiet screen, with room for detail.</h2>
+        <p>The dashboard is a terminal-native cell grid: rounded panes, a live inspector, a Braille ribbon and five low-saturation themes.</p>
+      </div>
+      <div class="themes-layout">
+        <div class="theme-list reveal" role="group" aria-label="Theme preview">
+          <button class="theme-row" type="button" data-theme="atelier" aria-pressed="true">
+            <span>Atelier</span>
+            <span class="swatches" aria-hidden="true">
+              <i style="background:#141816"></i><i style="background:#e9e4d8"></i><i style="background:#c99a76"></i><i style="background:#9aae97"></i>
+            </span>
+            <span class="theme-meta">Dark</span>
+          </button>
+          <button class="theme-row" type="button" data-theme="gallery" aria-pressed="false">
+            <span>Gallery</span>
+            <span class="swatches" aria-hidden="true">
+              <i style="background:#141619"></i><i style="background:#e6e4dd"></i><i style="background:#b5a582"></i><i style="background:#96aa9f"></i>
+            </span>
+            <span class="theme-meta">Dark</span>
+          </button>
+          <button class="theme-row" type="button" data-theme="botanica" aria-pressed="false">
+            <span>Botanica</span>
+            <span class="swatches" aria-hidden="true">
+              <i style="background:#101713"></i><i style="background:#e3e7dc"></i><i style="background:#a8b28a"></i><i style="background:#91b096"></i>
+            </span>
+            <span class="theme-meta">Dark</span>
+          </button>
+          <button class="theme-row" type="button" data-theme="maison" aria-pressed="false">
+            <span>Maison</span>
+            <span class="swatches" aria-hidden="true">
+              <i style="background:#f4f2eb"></i><i style="background:#252a27"></i><i style="background:#8a583c"></i><i style="background:#4e6451"></i>
+            </span>
+            <span class="theme-meta">Light</span>
+          </button>
+          <button class="theme-row" type="button" data-theme="studio" aria-pressed="false">
+            <span>Studio</span>
+            <span class="swatches" aria-hidden="true">
+              <i style="background:#f3f4f2"></i><i style="background:#22292b"></i><i style="background:#3f5c67"></i><i style="background:#4d6650"></i>
+            </span>
+            <span class="theme-meta">Light</span>
+          </button>
+        </div>
+
+        <div class="theme-card reveal">
+          <div class="theme-preview" id="theme-preview">
+            <div class="preview-title" id="preview-name">Atelier / dashboard</div>
+            <div class="preview-row"><span>proxy</span><span class="preview-sage">up</span></div>
+            <div class="preview-row"><span>session</span><span class="preview-accent">bedrock/qwen.qwen3-32b</span></div>
+            <div class="preview-row"><span>credits left</span><span class="preview-slate">$100.00</span></div>
+            <div class="preview-row"><span>shadow price</span><span>0.00</span></div>
+            <div class="bar" aria-hidden="true"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <div class="wrap footer-grid">
+      <div>
+        <a class="brand" href="#">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span>routerctl</span>
+        </a>
+        <p class="footer-note">Built in Zig and Python. No browser runtime. Press <code class="inline">t</code> in any screen to cycle themes.</p>
+      </div>
+      <div class="footer-links">
+        <a href="https://cjs675.github.io/routerctl/">Docs</a>
+        <a href="https://cjs675.github.io/routerctl/cli/">CLI</a>
+        <a href="https://github.com/cjs675/routerctl">Source</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    document.documentElement.classList.add("js");
+
+    const themes = {
+      atelier: { bg: "#141816", fg: "#e9e4d8", muted: "#9a9c90", line: "#39413b", accent: "#c99a76", sage: "#9aae97", slate: "#93a7b0", ink: "#141816", panel: "#1b211d" },
+      gallery: { bg: "#141619", fg: "#e6e4dd", muted: "#91959b", line: "#363b40", accent: "#b5a582", sage: "#96aa9f", slate: "#8ca0ae", ink: "#141619", panel: "#1b1d20" },
+      botanica: { bg: "#101713", fg: "#e3e7dc", muted: "#8e9b8f", line: "#2e3d34", accent: "#a8b28a", sage: "#91b096", slate: "#8ba6a0", ink: "#101713", panel: "#171f1a" },
+      maison: { bg: "#f4f2eb", fg: "#252a27", muted: "#62675f", line: "#d5d3c8", accent: "#8a583c", sage: "#4e6451", slate: "#405c68", ink: "#f4f2eb", panel: "#e7e4da" },
+      studio: { bg: "#f3f4f2", fg: "#22292b", muted: "#5b6468", line: "#d3d8d7", accent: "#3f5c67", sage: "#4d6650", slate: "#416b67", ink: "#f3f4f2", panel: "#e5e8e6" }
+    };
+
+    let activeTheme = themes.atelier;
+
+    function applyTheme(key) {
+      const t = themes[key];
+      if (!t) return;
+      activeTheme = t;
+      const root = document.documentElement;
+      root.style.setProperty("--preview-bg", t.bg);
+      const preview = document.getElementById("theme-preview");
+      preview.style.backgroundColor = t.panel;
+      preview.style.borderColor = t.line;
+      preview.style.color = t.muted;
+      preview.querySelectorAll(".preview-row span:first-child").forEach((el) => { el.style.color = t.muted; });
+      preview.querySelectorAll(".preview-row span:last-child").forEach((el) => { el.style.color = t.fg; });
+      preview.querySelectorAll(".preview-sage").forEach((el) => { el.style.color = t.sage; });
+      preview.querySelectorAll(".preview-slate").forEach((el) => { el.style.color = t.slate; });
+      preview.querySelectorAll(".preview-accent").forEach((el) => { el.style.color = t.accent; });
+      preview.querySelector(".bar").style.background = "linear-gradient(90deg, " + t.accent + ", " + t.slate + ")";
+      preview.querySelector(".preview-title").style.color = t.fg;
+      document.getElementById("preview-name").textContent = key.charAt(0).toUpperCase() + key.slice(1) + " / dashboard";
+      document.querySelectorAll(".theme-row").forEach((row) => {
+        row.setAttribute("aria-pressed", String(row.dataset.theme === key));
+      });
+      drawRibbon();
+    }
+
+    document.querySelectorAll(".theme-row").forEach((row) => {
+      row.addEventListener("click", () => applyTheme(row.dataset.theme));
     });
 
-    document.getElementById('dispatch-btn').addEventListener('click', () => {
-      const task = document.getElementById('task-input').value;
-      const log = document.getElementById('telemetry-log');
-      log.textContent = `[${new Date().toLocaleTimeString()}] Dispatched "${task}" -> Optimal Head: openrouter/deepseek/deepseek-v4.1-flash (0.32ms latency).`;
+    const install = document.getElementById("copy-install");
+    const installText = install.textContent.trim();
+    install.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(installText);
+        install.textContent = "copied";
+        setTimeout(() => { install.textContent = installText; }, 1400);
+      } catch (_) {
+        install.textContent = installText;
+      }
     });
+
+    // Minimal Braille ribbon, matching the terminal motion header.
+    const canvas = document.getElementById("ribbon");
+    const ctx = canvas.getContext("2d");
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    function hexRgb(h) {
+      return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+    }
+
+    function blend(a, b, k) {
+      return [Math.round(a[0] + (b[0] - a[0]) * k), Math.round(a[1] + (b[1] - a[1]) * k), Math.round(a[2] + (b[2] - a[2]) * k)];
+    }
+
+    const dots = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]];
+
+    function drawRibbon(phase) {
+      const colors = activeTheme;
+      const bg = hexRgb(colors.bg);
+      const line = hexRgb(colors.line);
+      const accent = hexRgb(colors.accent);
+      const info = hexRgb(colors.slate);
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const cssW = canvas.clientWidth || 480;
+      const cssH = canvas.clientHeight || 64;
+      if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+        canvas.width = Math.round(cssW * dpr);
+        canvas.height = Math.round(cssH * dpr);
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssW, cssH);
+      const cellW = 11;
+      const cellH = 15;
+      const cols = Math.max(8, Math.floor(cssW / cellW));
+      const rows = 4;
+      const fontPx = 14;
+      ctx.font = fontPx + "px ui-monospace, Menlo, monospace";
+      ctx.textBaseline = "top";
+      const p = phase || 0;
+      const strands = 5;
+
+      for (let x = 0; x < cols; x++) {
+        const colDots = [0, 0, 0, 0];
+        const colLight = [0, 0, 0, 0];
+        for (let sub = 0; sub < 2; sub++) {
+          const u = (x * 2 + sub) / (cols * 2 - 1);
+          const center = 0.42 * Math.sin(8 * u - p) + 0.14 * Math.cos(13 * u + p * 0.7);
+          const twist = Math.sin(9.8 * u + p * 0.6);
+          const depth = Math.cos(9.8 * u + p * 0.6);
+          for (let i = 0; i < strands; i++) {
+            const s = (2 * i) / (strands - 1) - 1;
+            const bend = (1 - s * s) * 0.36;
+            const z = s * depth - bend * twist;
+            const y = center + (0.42 * (s * twist + bend * depth)) / (1.12 - z * 0.12);
+            const dot = Math.max(0, Math.min(rows * 4 - 1, Math.round((1 + y) * (rows * 4 - 1) * 0.5)));
+            const row = dot >> 2;
+            colDots[row] |= dots[sub][dot & 3];
+            const lum = 0.52 + 0.41 * z + 0.07 * Math.abs(s);
+            if (lum > colLight[row]) colLight[row] = lum;
+          }
+        }
+        const fade = Math.min(1, Math.min(x / Math.max(1, cols - 1), 1 - x / Math.max(1, cols - 1)) * 7);
+        let hue = blend(info, accent, Math.round(((1 + Math.cos((x / Math.max(1, cols - 1)) * 6 - p * 0.6)) * 5)) / 10);
+        if (x < 2 || x > cols - 3) hue = blend(hue, line, 0.5);
+        for (let y = 0; y < rows; y++) {
+          const d = colDots[y];
+          if (!d) continue;
+          const light = Math.min(1, colLight[y]) * fade;
+          const quant = Math.round(Math.sqrt(Math.max(0, light)) * 12) / 12;
+          const col = blend(bg, hue, quant);
+          ctx.fillStyle = "rgb(" + col[0] + "," + col[1] + "," + col[2] + ")";
+          ctx.fillText(String.fromCharCode(0x2800 + d), x * cellW, y * cellH);
+        }
+      }
+    }
+
+    let start = null;
+    let raf = null;
+    function loop(ts) {
+      if (start === null) start = ts;
+      const phase = ((ts - start) * 0.001 * 0.55) % (6.2831853 * 10);
+      drawRibbon(phase);
+      if (!reduced) raf = requestAnimationFrame(loop);
+    }
+
+    const ribbonObserver = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting && !reduced && raf === null) {
+          raf = requestAnimationFrame(loop);
+        } else if (!entry.isIntersecting && raf !== null) {
+          cancelAnimationFrame(raf);
+          raf = null;
+        }
+      });
+    }, { threshold: 0.05 });
+    ribbonObserver.observe(canvas);
+    drawRibbon(0.6);
+
+    const revealObserver = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add("in");
+          revealObserver.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.12 });
+    document.querySelectorAll(".reveal").forEach((el) => revealObserver.observe(el));
   </script>
 </body>
 </html>
