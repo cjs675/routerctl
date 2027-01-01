@@ -11,6 +11,7 @@ still goes through on a safe default model. The router must never break your edi
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -50,6 +51,27 @@ def _router(args: list[str], timeout: float = TIMEOUT) -> str | None:
             log.warning("router: exit %s: %s", p.returncode, (p.stderr or "").strip()[:200])
             return None
         return p.stdout.strip()
+    except Exception as e:
+        log.warning("router: subprocess failed: %s", e)
+        return None
+
+
+async def _router_async(args: list[str], timeout: float = TIMEOUT) -> str | None:
+    """Awaitable `router` call.
+
+    The hooks run on the proxy's event loop, so a blocking `subprocess.run` would
+    serialise every concurrent request behind the router. This never blocks.
+    """
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            ROUTER_BIN, *args,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        if proc.returncode != 0:
+            log.warning("router: exit %s: %s", proc.returncode, (err or b"").decode()[:200])
+            return None
+        return (out or b"").decode().strip()
     except Exception as e:
         log.warning("router: subprocess failed: %s", e)
         return None
@@ -98,7 +120,7 @@ class _PolicyHandler(CustomLogger):
             text = _last_user_text(data)
             est_in = max(1, _chars(data) // 4)
             meta: dict = {}
-            out = _router(["pick", text, "--json", "--est-in", str(est_in), "--est-out", "1500"])
+            out = await _router_async(["pick", text, "--json", "--est-in", str(est_in), "--est-out", "1500"])
             if out:
                 try:
                     meta = json.loads(out)
@@ -140,16 +162,16 @@ class _PolicyHandler(CustomLogger):
                 return
             in_tok, out_tok = _usage(response_obj)
             if in_tok or out_tok:
-                _router([
+                await _router_async([
                     "record", "--bucket", entry["bucket"], "--model", ref,
                     "--in", str(in_tok), "--out", str(out_tok),
                 ])
-            self._observe_headers(kwargs, ref)
+            await self._observe_headers(kwargs, ref)
         except Exception as e:
             log.warning("router: log hook error: %s", e)
 
     @staticmethod
-    def _observe_headers(kwargs, ref: str) -> None:
+    async def _observe_headers(kwargs, ref: str) -> None:
         """Feed provider rate-limit headers into the ledger (OpenRouter sends these)."""
         try:
             slo = kwargs.get("standard_logging_object") or {}
@@ -167,7 +189,7 @@ class _PolicyHandler(CustomLogger):
                 args += ["--limit", str(int(float(lim)))]
             if rst is not None:
                 args += ["--reset", str(int(float(rst)))]
-            _router(args)
+            await _router_async(args)
         except Exception:
             pass
 
