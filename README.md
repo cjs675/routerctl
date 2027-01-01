@@ -9,7 +9,7 @@ Vertex/Gemini and Copilot.
 [![site](https://img.shields.io/badge/docs-cjs675.github.io%2Frouterctl-blue)](https://cjs675.github.io/routerctl/)
 
 ```bash
-./routerctl          # build + start the proxy + interactive shell, all in one
+routerctl          # build + start the proxy + interactive shell, all in one
 ```
 
 The point is not "cheapest per token". Every provider budget here is a different
@@ -30,13 +30,15 @@ nothing free-or-expiring can do the job.
 ## Quickstart
 
 ```bash
-zig --version                       # 0.17+
-uv pip install "litellm[proxy]"
-cp litellm/.env.example .env        # fill in at least one provider
-./routerctl
+git clone https://github.com/cjs675/routerctl && cd routerctl
+uv pip install "litellm[proxy]"     # the transport
+./routerctl install                 # one-time: puts `routerctl` on your PATH
+routerctl                           # build + proxy + shell, from anywhere
 ```
 
-`./routerctl doctor` tells you exactly what's missing.
+No key yet? `routerctl` opens the model picker on first run.
+
+`routerctl doctor` tells you exactly what's missing.
 
 ## Components
 
@@ -47,7 +49,7 @@ cp litellm/.env.example .env        # fill in at least one provider
 - **`routerctl` (Python)** — the control plane: one command, manages the proxy,
   gives you a shell.
 
-Restarting from cold? `./routerctl` builds, refreshes the catalog, starts the
+Restarting from cold? `routerctl` builds, refreshes the catalog, starts the
 proxy in the background, and drops you into a shell — no second terminal.
 
 ## Docs
@@ -56,7 +58,7 @@ Full design, the routing LP and its dual, and the command reference:
 
 ### → **https://cjs675.github.io/routerctl/**
 
-Prefer them locally: `./routerctl docs`.
+Prefer them locally: `routerctl docs`.
 
 ## Layout
 
