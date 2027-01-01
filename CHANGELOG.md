@@ -10,6 +10,76 @@ changes are grouped by milestone rather than by release. The final section,
 
 ### Added
 
+- **The deferrable queue** (`router queue`). The scheduling half of flex/batch:
+  hold deferrable, non-interactive work and release it into the cheap tier.
+  `add` / `list` / `next` / `done` / `fail` / `cancel`, a durable append-only log
+  (`data/queue.ndjson`, folded on read like the spend ledger), and a pure
+  scheduling policy in `src/queue.zig`.
+- `tools/queue_run.py`: the transport loop that drains the queue. The submission
+  step is a command you supply, so the engine stays transport-free.
+- `bench/trace.py --queue [--queue-tier flex|batch]`: queues the reference trace as
+  deferrable work, so the queue's numbers are reproducible too.
+
+### The scheduling policy
+
+Two rules, and one of them is the whole point:
+
+- **`batch` waits for the off-peak window**; `flex` is cheap and available, so it is
+  never held. The wait *is* the time-shift.
+- **A deadline beats a discount.** A job that cannot afford to wait for the window
+  is promoted to a tier that runs immediately. Half price on work that arrives too
+  late is not a saving.
+
+The window is in local time as UTC + `utc_offset_hours` (`queue` in
+`catalog/buckets.json`), because the engine has epoch seconds and no timezone
+database -- without the offset the window would be silently UTC-only.
+
+### Measured
+
+The reference trace, queued instead of replayed:
+
+```
+DEFERRABLE QUEUE  (10 job(s), 10 pending)
+  id                     state     tier      class   model                                  cost (list)     saving  note
+  q-1798836396-1         pending   batch     code    bedrock/qwen.qwen3-32b-v1:0            $  0.002225 $ 0.002225  outside_window
+  ...
+  ready now: 0  projected saving $0.000000
+  deferring everything pending saves $0.070970 against running it interactively
+  batch window (UTC 22:00-6:00) opens in 2h
+```
+
+**$0.070970 is the same saving the backtest measured independently**
+($0.1419 - $0.0710), computed by the queue from the same `pick` the router ships.
+Two paths, one number. `ready now: 0` is the time-shift working.
+
+Draining the queue books the spend, so deferred work still moves the shadow prices:
+
+```
+$ python3 tools/queue_run.py --cmd '<your transport>'
+dispatched 10 job(s), 0 failed, projected saving $0.070970
+
+$ router ledger | grep bedrock_credit
+  bedrock_credit     prepaid_credit  spent $0.0710/100.00  left $99.9290  lam 0.02 [heur] [0%]
+```
+
+`lam` rises off zero because that credit is no longer free. Deferring is only worth
+anything while the alternative costs real money -- the router reacting to the
+queue's spend is correct, not a regression.
+
+### Fixed
+
+- **Job ids collided.** Deriving the id from the task text meant a bulk submit of
+  identical work in the same second produced duplicate ids, and the fold applied one
+  job's state to another: a 10-job submit showed up as 3 jobs. Ids are now assigned
+  under the append lock, where the line count is a sequence number that is unique
+  for as long as the lock is held. A test pins it.
+
+---
+
+## Per-provider flex/batch tiers
+
+### Added
+
 - **Per-provider flex/batch tiers.** `providers.<name>.flex` in `catalog/buckets.json`
   declares which providers actually offer a deferrable tier, and `tiers` gives the
   multipliers (`flex`/`batch` = 0.5). `--tier standard|flex|batch` now runs through
@@ -246,7 +316,7 @@ dual of a min-cost allocation LP, solved by subgradient dual ascent
 
 ```bash
 zig build -Doptimize=ReleaseSafe     # build (Debug if you omit the flag)
-zig build test                       # 38 tests
+zig build test                       # 49 tests
 ./routerctl install                  # puts routerctl on PATH
 routerctl                            # wizard: providers, key, proxy, shell
 ./routerctl docs                     # serve the docs locally
@@ -260,10 +330,14 @@ zig build -Doptimize=ReleaseSafe     # IMPORTANT: plain `zig build` is Debug and
 python3 bench/hotpath.py             # hot path + concurrency
 python3 bench/trace.py               # reproducible synthetic demand trace
 router backtest                      # policy comparison (add --tier flex)
+python3 bench/trace.py --queue       # queue the same work as deferrable jobs
+router queue list                    # what deferring saves, and why it is waiting
+python3 tools/queue_run.py --dry-run # then drain it
 ```
 
-`router backtest` replays `data/log.ndjson`, so it needs a trace to say anything;
-`bench/trace.py` writes a fixed one and `--restore` puts your own log back.
+`router backtest` replays `data/log.ndjson` and `router queue` folds
+`data/queue.ndjson`, so both need state to say anything; `bench/trace.py` writes a
+fixed trace (`--queue` also seeds the queue) and `--restore` puts your own state back.
 
 ### How it fits together
 
@@ -272,19 +346,24 @@ router backtest                      # policy comparison (add --tier flex)
 - The decision lives in `src/decide.zig`, shared by the CLI and the daemon, so the
   two cannot disagree.
 - State is files under `data/`: `profile.json` (your providers), `pin.json`,
-  `session.json`, `log.ndjson` (append-only spend), `ledger.snapshot.json`.
+  `session.json`, `log.ndjson` (append-only spend), `ledger.snapshot.json`,
+  `queue.ndjson` (append-only deferrable work).
 - Service tiers are **per provider**: `providers.<name>.flex` says who really
   offers a flex/batch tier, `tiers` says what it costs, and `Registry.tierMultiplier`
   is the only place that combines them. A global multiplier would be a no-op for
   routing.
+- Scheduling is `src/queue.zig`: `routeFor` decides the tier, `plan` decides what
+  may run now and what it saves. Dispatch is deliberately *not* here -- it depends
+  on the provider, so `tools/queue_run.py` does it via a command you supply.
 
 ### Open items
 
-1. **Flex/batch *queue*.** The routing half is done (per-provider capability plus
-   `--tier` through `pick`, the daemon and the backtest; measured -50.0 %). What is
-   left is the scheduler itself: hold deferrable work and dispatch it to the
-   provider's async batch endpoint. Worth building now that the routing is right --
-   a queue pointed at the wrong model saves nothing.
+1. **Wire the queue to a real batch endpoint.** The scheduler, the queue and the
+   dispatch protocol are done and measured; what is missing is a dispatcher that
+   actually submits (Bedrock `CreateModelInvocationJob` + S3, Vertex batch
+   prediction + GCS). `tools/queue_run.py --cmd` is the seam: it needs a script
+   that talks to one provider, which cannot be written or tested without
+   credentials for it.
 2. **Verify flex capability for the other providers.** Only Bedrock and Vertex are
    marked `flex: true` today. Alibaba (DashScope) and Azure both have batch APIs
    that are unverified here, so they are deliberately left undiscounted.
@@ -306,3 +385,9 @@ router backtest                      # policy comparison (add --tier flex)
   with 1970 timestamps silently reports **0 requests**; anchor it to `now`.
 - `router backtest` needs a trace in `data/log.ndjson`. A clean checkout has none,
   so it prints zeros until you run `python3 bench/trace.py`.
+- The batch window is **local time = UTC + `queue.utc_offset_hours`**. With the
+  default offset of 0 and a `22:00-06:00` window, a run at 14:00 UTC has nothing to
+  dispatch and `router queue next` is empty -- that is the feature, not a bug. Use
+  `--queue-tier flex` or a short `--in` deadline to test dispatch at any hour.
+- `queue add` ignores any id you pass: the id is assigned under the append lock, so
+  two identical jobs in the same second cannot collide. See the Fixed entry above.
