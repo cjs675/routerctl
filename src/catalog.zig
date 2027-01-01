@@ -9,6 +9,17 @@ pub const Paths = struct {
     pub const ledger = "data/ledger.json";
     pub const lambdas = "data/lambdas.json";
     pub const pin = "data/pin.json";
+    pub const session = "data/session.json";
+};
+
+/// The model currently in use for this conversation. Gives affinity so the
+/// router does not churn models mid-conversation; swapped only near a limit.
+pub const Session = struct {
+    ref: []const u8 = "",
+    provider: []const u8 = "",
+    started_at: i64 = 0,
+    updated_at: i64 = 0,
+    turns: u64 = 0,
 };
 
 pub const Model = struct {
