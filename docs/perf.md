@@ -23,23 +23,23 @@ Measured on this machine (`bench/hotpath.py`):
 | `router record`, log n=1000 | 2.60 ms | 2.71 ms | **flat** |
 | `router record`, log n=10000 | 2.61 ms | 2.78 ms | **flat** |
 
-So the brain adds ~**5.2 ms per request**, and — since the ledger became
-append-only — that no longer degrades as history accumulates. It is all process
+So the brain adds ~**5.2 ms per request**, and -- since the ledger became
+append-only -- that no longer degrades as history accumulates. It is all process
 spawn; see P0 #3.
 
-## P0 — correctness, before cleverness
+## P0 -- correctness, before cleverness
 
 These are bugs, not micro-optimisations.
 
-### 1. ~~The ledger loses writes under concurrency~~ — **done**
+### 1. ~~The ledger loses writes under concurrency~~ -- **done**
 
 `router record` was a read-modify-write of one JSON file: 64 parallel records
-produced **63 events**, silently undercounting the spend that λ and the expiry
+produced **63 events**, silently undercounting the spend that lambda and the expiry
 logic depend on.
 
 It is now an **append-only log** (`data/log.ndjson`). `record` / `observe` append
 one line under an exclusive file lock, and the view the policy consumes is *folded
-from the log* on read. Before → after:
+from the log* on read. Before -> after:
 
 | | before | after |
 |---|---|---|
@@ -51,7 +51,7 @@ from the log* on read. Before → after:
 A pre-existing `data/ledger.json` is migrated into the log once, on first read.
 
 **Compaction.** `router compact` folds events older than the retention window into
-`data/ledger.snapshot.json` and drops them from the log — under the same lock
+`data/ledger.snapshot.json` and drops them from the log -- under the same lock
 writers take, so a concurrent `record` cannot be lost mid-compaction. Totals are
 unchanged by construction (a test asserts exactly that). Measured on a synthetic
 20 000-event log:
@@ -61,12 +61,12 @@ unchanged by construction (a test asserts exactly that). Measured on a synthetic
 | log lines | 20,001 | 1 |
 | `router ledger` p50 | 126.4 ms | 10.0 ms |
 
-**12.6× faster reads, identical totals.**
+**12.6x faster reads, identical totals.**
 
-### 2. ~~The hook blocks the proxy's event loop~~ — **fixed**
+### 2. ~~The hook blocks the proxy's event loop~~ -- **fixed**
 
 `custom_callbacks.py` called `subprocess.run(...)` inside `async def
-async_pre_call_hook`, which blocked the whole asyncio loop — so under concurrency
+async_pre_call_hook`, which blocked the whole asyncio loop -- so under concurrency
 the hooks **serialised**, queueing N in-flight requests behind one another.
 
 The hooks now `await asyncio.create_subprocess_exec(...)`. What remains is the
@@ -76,22 +76,22 @@ spawn itself, which #3 removes.
 
 The 2.78 ms is almost entirely process creation. Two ways out:
 
-- **FFI** — build the policy as a shared library (`zig build -Dshared`,
+- **FFI** -- build the policy as a shared library (`zig build -Dshared`,
   exporting a `router_pick` C ABI), load it with `ctypes` in the hook. Takes the
   cost to ~microseconds and removes the event-loop problem entirely.
-- **Daemon + Unix socket** — `router serve --socket .run/router.sock`, hook talks
-  UDS. Keeps process isolation, still ~50–100 µs.
+- **Daemon + Unix socket** -- `router serve --socket .run/router.sock`, hook talks
+  UDS. Keeps process isolation, still ~50-100 us.
 
 FFI is the highest-ROI change in this document: it deletes the per-request
 subprocess *and* fixes the concurrency serialisation in one move.
 
-## P1 — where the money is
+## P1 -- where the money is
 
 ### 4. Cache-aware routing
 
 Prompt caching is the single biggest untapped saving: cached input typically
-costs **10–50 %** of normal input depending on provider, and long coding sessions
-are mostly repeated prefix. Today we switch models whenever λ shifts — which
+costs **10-50 %** of normal input depending on provider, and long coding sessions
+are mostly repeated prefix. Today we switch models whenever lambda shifts -- which
 **destroys the cache** and pays full input price again.
 
 Session affinity already keeps us on one model; make it *explicitly*
@@ -102,36 +102,36 @@ cheaper by more than the cache loss before we move.
 
 Flex and batch tiers run ~**50 % cheaper**. Deferrable work (overnight jobs, bulk
 summaries, test triage) should be *time-shifted* to them. That needs a queue and
-a scheduler — but it halves the cost of everything that isn't interactive.
+a scheduler -- but it halves the cost of everything that isn't interactive.
 
 ### 6. Cascade with verification
 
 Try the cheap tier, verify cheaply, escalate only on failure. Converts a
 frontier-model bill on hard tasks into "cheap model + rare escalation".
 
-## P2 — make progress measurable
+## P2 -- make progress measurable
 
 ### 7. Backtest harness
 
 Record real routing traces and replay them offline, comparing policies: heuristic
-λ vs LP dual, single model vs cascade, greedy vs cache-aware. Without this,
+lambda vs LP dual, single model vs cascade, greedy vs cache-aware. Without this,
 every change above is an argument rather than a measurement. Cheap to build, and
-it is what turns the λ work into an engineering discipline.
+it is what turns the lambda work into an engineering discipline.
 
 ### 8. Measure capability instead of curating it
 
 `capability` is hand-assigned today. An eval loop scoring models per task class on
-your own prompts replaces a guess with a number — the missing half of the market
+your own prompts replaces a guess with a number -- the missing half of the market
 described in [CLI](cli.md) (supply without a quality signal).
 
-## P3 — scale
+## P3 -- scale
 
 | idea | win |
 |---|---|
-| **Hedged requests** — fire the cheap tier to two providers, take the first | p99 latency for `trivial`/`code` |
-| **Multi-tenant fair queuing** — per-user budgets, max-min fairness | many users, one proxy |
-| **OTel tracing per decision** — why *this* model, at *this* λ | debuggability at scale |
-| **Candidate indexing in Zig** — partition by bar, SIMD price compare | only matters past ~10k models; today the scan is ~µs |
+| **Hedged requests** -- fire the cheap tier to two providers, take the first | p99 latency for `trivial`/`code` |
+| **Multi-tenant fair queuing** -- per-user budgets, max-min fairness | many users, one proxy |
+| **OTel tracing per decision** -- why *this* model, at *this* lambda | debuggability at scale |
+| **Candidate indexing in Zig** -- partition by bar, SIMD price compare | only matters past ~10k models; today the scan is ~us |
 
 ## Suggested order
 
