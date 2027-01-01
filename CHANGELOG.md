@@ -8,6 +8,19 @@ changes are grouped by milestone rather than by release. The final section,
 
 ## [Unreleased]
 
+### Changed
+
+- **A quieter, boutique palette.** Replaced the neon-heavy jobctl-derived themes
+  with five editorial themes -- Atelier (default), Gallery, Botanica, Maison and
+  Studio -- alongside Terminal. Warm neutrals, one restrained accent per theme,
+  and every text role clears 4.5:1 contrast on background and selection.
+- **Softer TUI chrome.** Active tabs and chips use accent text on a selection wash
+  instead of full-bleed accent fills; pane borders and palette chrome use the
+  border role; selected rows drop accent-coloured titles; the ribbon pulse is
+  dimmer and the gradient wordmark blends the muted accent and info roles.
+- **Docs site and landing page** now wear the same warm ink/paper neutrals and
+  muted copper accent via a custom MkDocs stylesheet.
+
 ### Added
 
 - **`routerctl upgrade`** (`routerctl upgrade [--check]`): fetches the upstream
@@ -37,10 +50,10 @@ changes are grouped by milestone rather than by release. The final section,
 - **A presentation layer** (`py/routerctl/`: `theme`, `render`, `chrome`). Colour,
   layout and framing each have one home instead of being re-invented at every call
   site.
-- **Themes.** Nine of them (Mint, Tokyo Night, Catppuccin Mocha, Dracula, Nord,
-  Gruvbox Dark, Solarized Light, GitHub Light, Terminal), ported from `jobctl` so
-  the two tools look like siblings. `routerctl theme <name>` persists the choice
-  atomically; truecolor with 256-colour and basic-16 fallbacks.
+- **Themes.** Six of them: five low-saturation editorial palettes (Atelier
+  default, Gallery, Botanica, Maison, Studio) plus Terminal. `routerctl theme
+  <name>` persists the choice atomically; truecolor with 256-colour and basic-16
+  fallbacks.
 - **A board.** Bare `routerctl` now shows what is running, what each credit has
   left, and what deferring the queue would save, instead of dropping you into a
   prompt cold. `routerctl --no-repl` shows it and returns.
