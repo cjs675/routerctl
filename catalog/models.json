@@ -1,5 +1,5 @@
 {
- "generated_at": "2027-01-01T18:49:01+00:00",
+ "generated_at": "2027-01-01T19:21:20+00:00",
  "bedrock_region": "us-east-2",
  "counts": {
   "total": 66,
@@ -300,7 +300,7 @@
     "code",
     "hard"
    ],
-   "bucket": "bedrock_credit",
+   "bucket": "bedrock_spend",
    "price_known": false,
    "source": "static:estimated"
   },
@@ -334,7 +334,7 @@
     "code",
     "hard"
    ],
-   "bucket": "bedrock_credit",
+   "bucket": "bedrock_spend",
    "price_known": false,
    "source": "static:estimated"
   },
@@ -385,7 +385,7 @@
     "hard",
     "plan"
    ],
-   "bucket": "bedrock_credit",
+   "bucket": "bedrock_spend",
    "price_known": false,
    "source": "static:estimated"
   },
@@ -538,7 +538,7 @@
     "hard",
     "plan"
    ],
-   "bucket": "bedrock_credit",
+   "bucket": "bedrock_spend",
    "price_known": false,
    "source": "static:estimated"
   },
@@ -555,7 +555,7 @@
     "hard",
     "plan"
    ],
-   "bucket": "bedrock_credit",
+   "bucket": "bedrock_spend",
    "price_known": false,
    "source": "static:estimated"
   },
@@ -572,7 +572,7 @@
     "hard",
     "plan"
    ],
-   "bucket": "bedrock_credit",
+   "bucket": "bedrock_spend",
    "price_known": false,
    "source": "static:estimated"
   },
@@ -606,7 +606,7 @@
     "hard",
     "plan"
    ],
-   "bucket": "bedrock_credit",
+   "bucket": "bedrock_spend",
    "price_known": false,
    "source": "static:estimated"
   },
@@ -622,7 +622,7 @@
     "hard",
     "plan"
    ],
-   "bucket": "bedrock_credit",
+   "bucket": "bedrock_spend",
    "price_known": false,
    "source": "static:estimated"
   },
