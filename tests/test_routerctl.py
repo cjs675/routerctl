@@ -8,7 +8,10 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import os
+import stat
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -74,12 +77,94 @@ class PickNextStepsTests(unittest.TestCase):
             "routerctl clients",
             "routerctl clients --env",
             "http://127.0.0.1:4000/v1",
-            "sk-test",
+            "$LITELLM_MASTER_KEY",
             "built-in shell",
             "bedrock/test-model",
         ):
             self.assertIn(phrase, text)
+        self.assertNotIn("sk-test", text)
         self.assertNotIn("Start coding: ./routerctl", text)
+
+    def test_pick_shows_default_master_key_literally(self):
+        models = [{
+            "ref": "bedrock/test-model",
+            "provider": "bedrock",
+            "cap": 90,
+            "in": 1.0,
+            "out": 2.0,
+            "bucket": "bedrock_credit",
+            "id": "test",
+            "source": "test",
+        }]
+        reg = {"providers": {"bedrock": {"enabled": True}}}
+        out = io.StringIO()
+        T.configure("never")
+        rc.C = rc._palette()
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "load_catalog", lambda: (models, reg)), \
+             mock.patch.object(rc, "ensure_key", lambda *a, **k: True), \
+             mock.patch.object(rc, "write_pin", lambda ref, provider="": None), \
+             mock.patch.object(rc, "host_port", lambda: ("127.0.0.1", 4000)), \
+             mock.patch.object(rc, "master_key", lambda: "sk-local-dev"), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_pick(["--select", "bedrock/test-model"])
+        self.assertEqual(code, 0)
+        self.assertIn("sk-local-dev", out.getvalue())
+
+
+class EnvPermissionsTests(unittest.TestCase):
+    def test_set_env_var_writes_private_env_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            env = root / ".env"
+            env.write_text("OLD=1\n", encoding="utf-8")
+            env.chmod(0o644)
+            with mock.patch.object(rc, "ROOT", root):
+                rc.set_env_var("NEW", "secret")
+            self.assertEqual(env.read_text(encoding="utf-8"), "OLD=1\nNEW=secret\n")
+            mode = env.stat().st_mode & 0o777
+            self.assertEqual(mode, 0o600)
+
+    def test_set_env_var_creates_new_private_env_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with mock.patch.object(rc, "ROOT", root):
+                rc.set_env_var("API_KEY", "secret")
+            env = root / ".env"
+            self.assertTrue(env.exists())
+            self.assertEqual(env.read_text(encoding="utf-8"), "API_KEY=secret\n")
+            mode = env.stat().st_mode & 0o777
+            self.assertEqual(mode, 0o600)
+
+
+class ClientsOutputTests(unittest.TestCase):
+    def test_clients_masks_custom_master_key(self):
+        out = io.StringIO()
+        T.configure("never")
+        rc.C = rc._palette()
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "host_port", lambda: ("127.0.0.1", 4000)), \
+             mock.patch.object(rc, "master_key", lambda: "sk-real-secret"), \
+             mock.patch.object(rc, "read_pin", lambda: ""), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_clients([])
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertIn("$LITELLM_MASTER_KEY", text)
+        self.assertNotIn("sk-real-secret", text)
+
+    def test_clients_shows_default_master_key(self):
+        out = io.StringIO()
+        T.configure("never")
+        rc.C = rc._palette()
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "host_port", lambda: ("127.0.0.1", 4000)), \
+             mock.patch.object(rc, "master_key", lambda: "sk-local-dev"), \
+             mock.patch.object(rc, "read_pin", lambda: ""), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_clients([])
+        self.assertEqual(code, 0)
+        self.assertIn("sk-local-dev", out.getvalue())
 
 
 class _FakeScreen:
