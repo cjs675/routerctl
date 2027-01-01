@@ -8,6 +8,7 @@ pub const Paths = struct {
     pub const registry = "catalog/buckets.json";
     pub const ledger = "data/ledger.json";
     pub const lambdas = "data/lambdas.json";
+    pub const pin = "data/pin.json";
 };
 
 pub const Model = struct {
@@ -119,6 +120,15 @@ pub const LambdaEntry = struct {
     usage_usd: f64 = 0,
     remaining_usd: ?f64 = null,
     binding: bool = false,
+};
+
+/// A user-chosen model that overrides cost-based routing (set by the picker).
+/// Honoured only while the model is still viable, so the router remains a safety net.
+pub const Pin = struct {
+    ref: []const u8 = "",
+    provider: []const u8 = "",
+    set_at: i64 = 0,
+    note: []const u8 = "",
 };
 
 /// Shadow prices produced by `router rebalance`, consumed by the policy engine.
