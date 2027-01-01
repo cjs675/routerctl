@@ -9,6 +9,8 @@ The one command you need.
 ```bash
 ./routerctl install             # one-time: put `routerctl` and `router` on PATH
                                 # (both then work from any directory)
+routerctl upgrade               # git fetch + fast-forward + rebuild
+routerctl upgrade --check       # report whether updates are available
 routerctl                       # build + refresh + start proxy + dashboard + shell
 routerctl tui                   # fullscreen interactive dashboard (alias: ui, board)
 routerctl setup                 # which providers do you actually have?
@@ -35,6 +37,26 @@ Global flags, before the command:
 |---|---|
 | `--color auto\|always\|never` | `auto` (default) colours only a TTY and honours `NO_COLOR`; `always` forces it, `never` forbids it |
 | `--theme <name>` | use a theme for this run only, without saving it |
+
+### Upgrading
+
+`routerctl upgrade` keeps a git checkout fresh:
+
+1. `git fetch --prune` on the upstream remote.
+2. Compare `HEAD` with the upstream branch. If nothing is behind, it says so
+   (and notes any local unpushed commits).
+3. If an update is waiting and the worktree has tracked changes, or the local
+   branch has diverged from upstream (local commits ahead *and* upstream commits
+   behind), it stops and prints the git command to resolve it -- it never merges
+   or rewrites your work.
+4. Otherwise it fast-forwards (`git merge --ff-only`) and prints the new commits.
+5. It rebuilds the engine when `src/` or the build files changed, regenerates the
+   LiteLLM config when the catalog changed, and warns you to restart the proxy if
+   one was running.
+
+`routerctl upgrade --check` stops after the fetch and tells you how many updates
+are waiting without changing anything. By hand, the equivalent is
+`git -C <repo> pull --ff-only`, then `routerctl --build`.
 
 ### The fullscreen dashboard
 
