@@ -10,6 +10,11 @@ changes are grouped by milestone rather than by release. The final section,
 
 ### Added
 
+- **`routerctl upgrade`** (`routerctl upgrade [--check]`): fetches the upstream
+  remote, fast-forwards only when the tree is clean and the branch has not
+  diverged, lists the new commits, rebuilds the engine when its sources changed,
+  regenerates the LiteLLM config when the catalog changed, and warns when a
+  running proxy is still on old code.
 - **Fullscreen truecolor shader TUI** (`py/routerctl/motion.py`, `py/routerctl/tui.py`),
   modelled on `jobctl` and replacing the old raw `curses` pickers:
   - A 4-row half-block gradient wordmark (`router` / `routerctl`).
