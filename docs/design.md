@@ -195,6 +195,7 @@ out.
 | `below_bar` | current model no longer clears the capability bar for this class |
 | `unavailable` | current model is gone from the catalog |
 | `cache_cold` | session was idle longer than the prompt cache survives |
+| `cache_value` | a cold rival is cheaper even after paying to re-prefill it |
 
 Two safety properties:
 
