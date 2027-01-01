@@ -159,12 +159,47 @@ fresh dual value and falls back to the heuristic when there is none.
 | `rebalance(...) -> RebReport` | `src/policy.zig` | dual ascent → $\pi$ |
 | `utilization(...)`, `warnLevel(...)` | `src/policy.zig` | quota meter + warnings |
 
-## 6. Quotas and graceful swap
+## 6. Session affinity and graceful swap
 
-Provider rate-limit headers (`X-RateLimit-Remaining`, `-Reset`) are observed after
-each call and stored in the ledger. Warn at 50 / 75 / 85 %, and swap at a **turn
-boundary** — replaying the full history, since the APIs are stateless — rather
-than mid-conversation.
+A stateless API sends the whole conversation on every request, so *every request
+is a turn boundary* — a swap between turns is seamless because the history is
+resent. The risk is the opposite: swapping **too eagerly** churns models
+mid-conversation. So the router holds a **session**.
+
+`data/session.json` records the model in use. `planTurn` then decides:
+
+$$
+\text{action} =
+\begin{cases}
+\textbf{keep} & \text{current model is viable and } \mathrm{util}_j < \theta_{\text{drain}}\\[2pt]
+\textbf{swap} & \text{otherwise: take the best model that clears the bar}
+\end{cases}
+$$
+
+with $\theta_{\text{drain}} = 90\%$ (`drain_threshold`). Warnings fire at the
+`warn_thresholds` crossings (50 / 75 / 85 %) so you see a limit coming before it
+bites. Session affinity means the router will *not* switch to a cheaper model
+just because one appears — it switches only when the current one is about to run
+out.
+
+| swap reason | meaning |
+|---|---|
+| `new_session` | no current model; this pick starts the session |
+| `draining` | current model's bucket crossed $\theta_{\text{drain}}$ |
+| `exhausted` | current model's bucket is fully spent (no longer viable) |
+| `below_bar` | current model no longer clears the capability bar for this class |
+| `unavailable` | current model is gone from the catalog |
+
+Two safety properties:
+
+- **Never fail a turn.** If nothing else clears the bar, the router *keeps* the
+  current model rather than returning nothing.
+- **A pin beats the session.** A user-chosen model (see [CLI](cli.md#picking-a-model))
+  is honoured ahead of affinity, and still falls back if its budget is exhausted.
+
+Provider rate-limit headers (`X-RateLimit-Remaining`, `-Reset`) are observed
+after each call and stored in the ledger, which is what makes utilisation — and
+therefore `draining` — trustworthy for request-limited buckets.
 
 ## 7. Types and purity
 
