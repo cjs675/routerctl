@@ -194,6 +194,7 @@ out.
 | `exhausted` | current model's bucket is fully spent (no longer viable) |
 | `below_bar` | current model no longer clears the capability bar for this class |
 | `unavailable` | current model is gone from the catalog |
+| `cache_cold` | session was idle longer than the prompt cache survives |
 
 Two safety properties:
 
