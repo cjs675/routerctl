@@ -19,6 +19,13 @@ prices each with a **shadow price** $\lambda$ (the dual of a min-cost allocation
 LP), so it burns the credits you would otherwise waste and only spends cash when
 nothing free-or-expiring can do the job.
 
+The **session has no loyalty**: by default the router takes the cheapest candidate
+and stays on the current model only when staying is genuinely cheaper -- because the
+prompt prefix is already warm at the provider, or because it is the cheapest anyway.
+A credit that starts to drain stops being free, and the router moves off it rather
+than holding on out of habit. See
+[Performance](docs/perf.md#the-session-default-cheapest-wins).
+
 | provider | kind | amount | expires | $\lambda$ |
 |---|---|---:|---|---|
 | OpenRouter `:free` | rate-limited quota | -- | daily | ~0 |
@@ -138,7 +145,7 @@ data/*.json, *.ndjson      runtime state: profile, pin, session, log + snapshot 
 ## Tests
 
 ```bash
-zig build test        # 49 passing
+zig build test        # 50 passing
 ```
 
 Policy numbers (the backtest) are reproducible from a clean checkout:
