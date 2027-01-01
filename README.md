@@ -29,6 +29,13 @@ nothing free-or-expiring can do the job.
 | Azure (students) | prepaid credit | \$100 | ? | 0 if we'd waste it |
 | OpenRouter cash | real money | ~\$4 | never | 1 |
 
+Deferrable work can be routed to a provider's **flex/batch tier** for about half
+price: `router pick "<task>" --tier flex`. The discount is applied *per provider*,
+because a multiplier applied to every provider would scale all candidates equally
+and change nothing about where the work goes. Measured: `router backtest --tier flex`
+cuts the session policy from \$0.1419 to **\$0.0710** (-50.0%) on the reference
+trace. See [Performance](docs/perf.md#5-batch-flex-scheduling-routing-half-done).
+
 ## Get started
 
 Three commands. That is the whole thing.
@@ -105,6 +112,7 @@ src/serve.zig              daemon serving the hook over a Unix socket
 src/backtest.zig           replay a trace under each policy and compare
 tools/build_catalog.py     catalog generator (live sources)
 bench/hotpath.py           hot-path micro-benchmark
+bench/trace.py             reproducible synthetic demand trace for the backtest
 litellm/                   config generator + callbacks + run script
 catalog/*.json             quality (curated) - buckets (curated) - models (generated) - manual (yours)
 docs/                      the docs site (MkDocs Material)
@@ -114,5 +122,14 @@ data/*.json, *.ndjson      runtime state: profile, pin, session, log + snapshot 
 ## Tests
 
 ```bash
-zig build test        # 20 passing
+zig build test        # 38 passing
+```
+
+Policy numbers (the backtest) are reproducible from a clean checkout:
+
+```bash
+zig build -Doptimize=ReleaseSafe
+python3 bench/trace.py        # write the synthetic demand trace
+router backtest               # interactive (standard) tier
+router backtest --tier flex   # deferrable tier
 ```
