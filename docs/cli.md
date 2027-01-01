@@ -133,12 +133,12 @@ vars are the safe path.
 
 ```bash
 router head                     # cheapest model clearing the head bar
-router pick "<task>" [--json]   # classify, then pick  (--est-in / --est-out / --auto / --fresh)
+router pick "<task>" [--json]   # classify, then pick  (--est-in / --est-out / --auto / --fresh / --tier)
 router pool                     # best 3 models per task class
 router ledger                   # budgets, spend, lambda, warnings  ([dual] or [heur])
 router rebalance                # solve the LP dual -> shadow prices
 router compact                  # fold old log events into the snapshot
-router backtest                 # replay the log under each policy and compare
+router backtest [--tier T]      # replay the log under each policy and compare
 router serve [--socket PATH]    # daemon for the hook (default .run/router.sock)
 router profile                 # which providers are in use
 router session                  # show the active model (session affinity)
@@ -156,22 +156,84 @@ router --version | --help
 $ router pick "refactor the caching layer and fix the race"
 
 TASK [hard] "refactor the caching layer and fix the race"
-  model       alibaba/qwen3-coder-plus
+  model       alibaba/qwen3-235b-a22b
   bucket      alibaba_credit  (prepaid_credit)
-  capability  80  (bar 80)
+  capability  84  (bar 80)
   lambda      0.000
-  cash cost   ~$0.002403
+  cash cost   ~$0.001762
   effective   ~$0.000000
 ```
 
 Add `--json` for the machine-readable form the LiteLLM hook consumes:
 
 ```json
-{"command":"pick","task_class":"hard","ref":"alibaba/qwen3-coder-plus",
- "bucket":"alibaba_credit","kind":"prepaid_credit","capability":80,"bar":80,
- "lambda":0,"cash_cost_usd":0.002403,"effective_cost_usd":0,
- "price_known":false,"warn_level":0,"warn_pct":0}
+{"command":"pick","task_class":"hard","ref":"alibaba/qwen3-235b-a22b",
+ "bucket":"alibaba_credit","kind":"prepaid_credit","capability":84,"bar":80,
+ "lambda":0,"cash_cost_usd":0.001762,"effective_cost_usd":0,
+ "price_known":false,"warn_level":0,"warn_pct":0,"tier":"standard","tier_multiplier":1}
 ```
+
+### Deferrable tiers: `--tier flex|batch`
+
+Flex and batch tiers are the *same models* at roughly **half price**, for work that
+can wait. `--tier` routes for one of them:
+
+```console
+$ router pick "refactor the caching layer and fix the race" --tier flex
+
+TASK [hard] "refactor the caching layer and fix the race"
+  model       bedrock/qwen.qwen3-235b-a22b-2507-v1:0
+  bucket      bedrock_credit  (prepaid_credit)
+  capability  84  (bar 80)
+  lambda      0.000
+  cash cost   ~$0.000881
+  effective   ~$0.000000
+  tier        flex  x0.50
+  swapped     from alibaba/qwen3-235b-a22b  (deferred)
+```
+
+Read that carefully, because it is the whole feature: the tier did not just halve
+the bill, it **changed the model**. `alibaba` has no flex tier, so it is not
+discounted -- the router moved the work to `bedrock`, which does. A multiplier
+applied to every provider would have scaled all candidates equally, left the choice
+alone, and reported a 50 % saving we could not actually buy.
+
+`tier_multiplier` in the JSON is the discount actually applied: `1` for a provider
+with no flex tier, whatever the tier asked for. An unrecognised tier name is
+reported and falls back to `standard`.
+
+Only providers that declare `flex: true` in `catalog/buckets.json` are discounted
+(Bedrock batch inference and Vertex batch prediction are marked; OpenRouter has no
+batch tier and is not). Deferrable turns also drop session affinity -- a batch job
+is not a conversation, so there is no warm cache to defend.
+
+### `backtest`
+
+```console
+$ router backtest
+
+BACKTEST over 10 recorded request(s)
+  policy       turns  switches   cost (list)    cached
+  session         10         2   $   0.1419    280000
+  greedy          10         2   $   0.1419    280000  +0.0%
+  cascade         10         2   $   0.2721    280000  +91.7%
+  head            10         0   $   0.4750    360000  +234.6%
+
+  tier effect (session policy, list price)
+  tier       cost (list)     delta
+  standard   $    0.1419         -
+  flex       $    0.0710    -50.0%
+  batch      $    0.0710    -50.0%
+
+  where the money goes (session policy, standard -> flex)
+  provider        standard        flex     delta   tier
+  bedrock      $    0.1217 $    0.0710    -41.7%   flex
+  alibaba      $    0.0202 $    0.0000   -100.0%   no flex
+```
+
+It replays the append-only log, so it describes *your* demand. A clean checkout has
+no log; `python3 bench/trace.py` writes a reproducible synthetic one. The numbers
+above are from that trace -- see [Performance](perf.md#5-batch-flex-scheduling-routing-half-done).
 
 ### `ledger`
 
