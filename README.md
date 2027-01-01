@@ -89,6 +89,9 @@ Prefer them locally: `routerctl docs`.
 Hot-path numbers and the optimisation roadmap live in
 [`docs/perf.md`](docs/perf.md); measure them yourself with `python3 bench/hotpath.py`.
 
+Change history, the current state of the project and what is left to do:
+[`CHANGELOG.md`](CHANGELOG.md).
+
 ## Layout
 
 ```
