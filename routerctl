@@ -15,6 +15,7 @@ pass --keep-alive.
 from __future__ import annotations
 
 import argparse
+import getpass
 import http.client
 import json
 import os
@@ -246,6 +247,8 @@ def chat(messages: list[dict], stream: bool = True) -> tuple[str | None, str]:
 
 HELP = f"""{C['b']}commands{C['r']}
   <text>            chat (routed automatically per task)
+  /model            open the model picker (provider -> model -> api key)
+  /unpin            clear the pinned model, back to automatic routing
   /head             cheapest model clearing the head bar
   /pick <task>      classify a task and show the chosen model
   /pool             best model per task class
@@ -263,9 +266,12 @@ def repl(keep_alive: bool) -> None:
         pass
 
     state = router_json("head")
+    pinned = read_pin()
     say("")
     say(f"{C['cy']}{C['b']}  routerctl{C['r']}  {C['dim']}head:{C['r']} {state.get('ref', '?')}  "
         f"{C['dim']}bucket:{C['r']} {state.get('bucket', '?')}  {C['dim']}λ:{C['r']} {state.get('lambda', '?')}")
+    if pinned:
+        say(f"{C['dim']}  pinned:{C['r']} {pinned}  {C['dim']}(/unpin to return to auto){C['r']}")
     say(f"{C['dim']}  type /help for commands, /quit to exit{C['r']}\n")
 
     history: list[dict] = []
@@ -300,6 +306,13 @@ def repl(keep_alive: bool) -> None:
             history.clear()
             say("conversation cleared")
             continue
+        if line == "/model":
+            cmd_pick([])
+            continue
+        if line == "/unpin":
+            (ROOT / "data" / "pin.json").unlink(missing_ok=True)
+            say("pin cleared - back to automatic routing")
+            continue
         if line == "/rebalance":
             print(router("rebalance"))
             continue
@@ -328,6 +341,231 @@ def repl(keep_alive: bool) -> None:
     if not keep_alive:
         stop_proxy()
     say(f"{C['dim']}bye{C['r']}")
+
+
+# ----------------------------------------------------------------------- picker
+
+PROVIDER_ORDER = ["bedrock", "openrouter", "alibaba", "gemini"]
+_AWS_OK: bool | None = None
+
+
+def load_catalog() -> tuple[list[dict], dict]:
+    models = json.loads((ROOT / "catalog" / "models.json").read_text())["models"]
+    reg = json.loads((ROOT / "catalog" / "buckets.json").read_text())
+    return models, reg
+
+
+def provider_cfgs(reg: dict) -> dict:
+    return {k: v for k, v in reg.get("providers", {}).items() if v.get("enabled", True)}
+
+
+def aws_ok() -> bool:
+    global _AWS_OK
+    if _AWS_OK is None:
+        try:
+            p = subprocess.run(["aws", "sts", "get-caller-identity"],
+                               capture_output=True, text=True, timeout=6)
+            _AWS_OK = p.returncode == 0
+        except Exception:
+            _AWS_OK = False
+    return _AWS_OK
+
+
+def provider_ready(cfg: dict) -> bool:
+    if cfg.get("auth") == "aws-iam":
+        return aws_ok()
+    env = cfg.get("api_key_env")
+    return bool(env and os.environ.get(env))
+
+
+def provider_hint(cfg: dict) -> str:
+    if cfg.get("auth") == "aws-iam":
+        return "aws ok" if aws_ok() else "run: aws login"
+    env = cfg.get("api_key_env") or "-"
+    return f"{env} set" if os.environ.get(env) else f"needs {env}"
+
+
+def models_of(models: list[dict], provider: str) -> list[dict]:
+    ms = [m for m in models if m["provider"] == provider]
+    ms.sort(key=lambda m: (-m["cap"], m["in"], m["ref"]))
+    return ms
+
+
+def set_env_var(name: str, value: str) -> None:
+    path = ROOT / ".env"
+    lines = path.read_text().splitlines() if path.exists() else []
+    out, found = [], False
+    for ln in lines:
+        if ln.strip().startswith(f"{name}="):
+            out.append(f"{name}={value}")
+            found = True
+        else:
+            out.append(ln)
+    if not found:
+        out.append(f"{name}={value}")
+    path.write_text("\n".join(out) + "\n")
+
+
+def write_pin(ref: str, provider: str = "") -> None:
+    (ROOT / "data").mkdir(exist_ok=True)
+    (ROOT / "data" / "pin.json").write_text(
+        json.dumps({"ref": ref, "provider": provider, "set_at": int(time.time())}, indent=1)
+    )
+
+
+def read_pin() -> str:
+    try:
+        return json.loads((ROOT / "data" / "pin.json").read_text()).get("ref", "")
+    except Exception:
+        return ""
+
+
+def ensure_key(provider: str, cfg: dict, interactive: bool = True, provided: str | None = None) -> bool:
+    if cfg.get("auth") == "aws-iam":
+        if aws_ok():
+            return True
+        say(f"  {C['ye']}{provider} uses your AWS credentials.{C['r']}  Run:  {C['cy']}aws login{C['r']}")
+        return False
+    env = cfg.get("api_key_env")
+    if not env:
+        return True
+    if os.environ.get(env):
+        return True
+    if provided:
+        set_env_var(env, provided)
+        os.environ[env] = provided
+        say(f"  {C['gr']}saved {env}{C['r']} to .env")
+        return True
+    if not interactive:
+        say(f"  {env} is not set")
+        return False
+    try:
+        val = getpass.getpass(f"  paste {env} (hidden): ").strip()
+    except Exception:
+        val = ""
+    if not val:
+        say("  no key entered - skipped")
+        return False
+    set_env_var(env, val)
+    os.environ[env] = val
+    say(f"  {C['gr']}saved {env}{C['r']} to .env")
+    return True
+
+
+def _ui_select(title: str, rows: list[tuple[str, str]], footer: str) -> str | None:
+    """Arrow-key list with incremental type-to-filter. Returns the row value."""
+    import curses
+
+    def run(stdscr):
+        try:
+            curses.curs_set(0)
+        except Exception:
+            pass
+        idx, top, query = 0, 0, ""
+        while True:
+            view = [r for r in rows if query.lower() in r[0].lower()] if query else rows
+            if not view:
+                view = rows
+            idx = max(0, min(idx, len(view) - 1))
+            stdscr.erase()
+            h, w = stdscr.getmaxyx()
+            stdscr.addnstr(0, 0, title.ljust(w - 1), w - 1, curses.A_BOLD)
+            if query:
+                stdscr.addnstr(1, 0, f"filter: {query}".ljust(w - 1), w - 1, curses.A_DIM)
+            body = max(1, h - 3)
+            if idx < top:
+                top = idx
+            if idx >= top + body:
+                top = idx - body + 1
+            for i in range(body):
+                j = top + i
+                if j >= len(view):
+                    break
+                attr = curses.A_REVERSE if j == idx else curses.A_NORMAL
+                stdscr.addnstr(2 + i, 0, " " + view[j][0].ljust(w - 2), w - 1, attr)
+            stdscr.addnstr(h - 1, 0, footer.ljust(w - 1), w - 1, curses.A_DIM)
+            stdscr.refresh()
+            ch = stdscr.getch()
+            if ch in (curses.KEY_UP, ord("k")):
+                idx -= 1
+            elif ch in (curses.KEY_DOWN, ord("j")):
+                idx += 1
+            elif ch in (curses.KEY_ENTER, 10, 13):
+                return view[idx][1]
+            elif ch in (27, ord("q")):
+                return None
+            elif ch in (curses.KEY_BACKSPACE, 127, 8):
+                query, idx = query[:-1], 0
+            elif 32 <= ch < 127:
+                query, idx = query + chr(ch), 0
+
+    return curses.wrapper(run)
+
+
+def cmd_pick(args: list[str]) -> int:
+    load_env()
+    models, reg = load_catalog()
+    cfgs = provider_cfgs(reg)
+    order = [p for p in PROVIDER_ORDER if p in cfgs] + [p for p in cfgs if p not in PROVIDER_ORDER]
+
+    if "--list" in args:
+        for p in order:
+            say(f"\n{C['b']}{p}{C['r']}  {C['dim']}{provider_hint(cfgs[p])}{C['r']}")
+            for m in models_of(models, p):
+                say(f"  {m['ref']:<46} cap {m['cap']:<3} ${m['in']:>5.2f}/${m['out']:>5.2f}  {m['bucket']}")
+        return 0
+
+    if "--auto" in args:
+        write_pin("", "")
+        say("auto-routing enabled (pin cleared)")
+        return 0
+
+    def _arg(name: str) -> str | None:
+        return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else None
+
+    ref = _arg("--select")
+    key = _arg("--key")
+
+    if not ref:
+        if not sys.stdin.isatty():
+            say("not a TTY - use `routerctl pick --list` or `routerctl pick --select <ref>`")
+            return 2
+        pin = read_pin()
+        rows = [("✨ Auto - let the router choose", "__auto__")]
+        for p in order:
+            mark = "   <- pinned" if pin.startswith(p + "/") else ""
+            n = len(models_of(models, p))
+            rows.append((f"{p:<12} {n:>3} models   {provider_hint(cfgs[p])}{mark}", p))
+        picked = _ui_select("routerctl · pick a provider", rows,
+                            "[↑/↓] move   [enter] open   [type] filter   [q] cancel")
+        if picked is None:
+            return 1
+        if picked == "__auto__":
+            write_pin("", "")
+            say("auto-routing enabled")
+            return 0
+        mrows = [
+            (f"{m['ref']:<46} cap {m['cap']:<3} ${m['in']:>5.2f}/${m['out']:>5.2f}", m["ref"])
+            for m in models_of(models, picked)
+        ]
+        ref = _ui_select(f"routerctl · {picked} · pick a model", mrows,
+                         "[↑/↓] move   [enter] select   [type] filter   [q] back")
+        if ref is None:
+            return 1
+
+    provider = ref.split("/", 1)[0]
+    cfg = cfgs.get(provider)
+    if cfg is None:
+        say(f"{C['re']}unknown provider '{provider}'{C['r']} (not in catalog/buckets.json)")
+        return 2
+    if not ensure_key(provider, cfg, interactive=sys.stdin.isatty(), provided=key):
+        return 3
+
+    write_pin(ref, provider)
+    say(f"\n  {C['gr']}picked{C['r']} {C['b']}{ref}{C['r']}  ({provider})")
+    say(f"  {C['dim']}pinned - the router will use it, and still falls back if that budget runs out.")
+    say(f"  {C['dim']}clear with `routerctl unpin`.  Start coding: ./routerctl{C['r']}")
+    return 0
 
 
 # ------------------------------------------------------------------------ docs
@@ -377,12 +615,23 @@ def cmd_doctor() -> int:
 
 # -------------------------------------------------------------------------- main
 
-PASSTHROUGH = {"head", "pool", "pick", "ledger", "rebalance", "record", "observe"}
+PASSTHROUGH = {"head", "pool", "ledger", "rebalance", "record", "observe", "pin", "unpin"}
+
+
+def any_provider_ready() -> bool:
+    try:
+        _, reg = load_catalog()
+    except Exception:
+        return True  # can't tell; don't nag
+    return any(provider_ready(c) for c in provider_cfgs(reg).values())
 
 
 def main() -> int:
     load_env()
     argv = sys.argv[1:]
+
+    if argv and argv[0] == "pick":
+        return cmd_pick(argv[1:])
 
     if argv and argv[0] in PASSTHROUGH:
         ensure_build()
@@ -421,6 +670,12 @@ def main() -> int:
     ensure_build(force=ns.build)
     ensure_catalog(force=ns.refresh)
     ensure_config(force=ns.refresh)
+
+    if not ns.no_repl and sys.stdin.isatty() and not any_provider_ready():
+        say(f"{C['ye']}no provider credentials found{C['r']} - let's pick a model")
+        say(f"{C['dim']}(re-run any time with: ./routerctl pick){C['r']}")
+        cmd_pick([])
+
     start_proxy()
     wait_healthy()
 
