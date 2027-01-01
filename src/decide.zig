@@ -25,6 +25,10 @@ pub const PickJson = struct {
     swap_reason: []const u8 = "none",
     prev_ref: []const u8 = "",
     session_turns: u64 = 0,
+    /// Service tier this decision was priced at, and the multiplier actually
+    /// applied (1.0 unless the chosen provider offers the tier).
+    tier: []const u8 = "standard",
+    tier_multiplier: f64 = 1.0,
 };
 
 pub const Options = struct {
@@ -32,6 +36,9 @@ pub const Options = struct {
     est_out: ?f64 = null,
     auto: bool = false, // ignore the pin
     fresh: bool = false, // ignore session affinity
+    /// Service tier to price for. Non-standard tiers are for deferrable,
+    /// non-interactive work; see docs/design.md.
+    tier: cat.Tier = .standard,
 };
 
 pub const Outcome = struct {
@@ -39,6 +46,7 @@ pub const Outcome = struct {
     json: []const u8,
     class: core.TaskClass,
     task: []const u8,
+    tier: cat.Tier,
     pinned: bool,
     swapped: bool,
     reason: []const u8,
@@ -48,7 +56,7 @@ pub const Outcome = struct {
 };
 
 /// An explicit pin wins unless `--auto`; it is ignored once its bucket is spent.
-pub fn resolvePin(pin: cat.Pin, mf: cat.ModelsFile, reg: *const cat.Registry, led: *const cat.Ledger, now: i64, est: policy.Est) ?policy.Choice {
+pub fn resolvePin(pin: cat.Pin, mf: cat.ModelsFile, reg: *const cat.Registry, led: *const cat.Ledger, now: i64, est: policy.Est, tier: cat.Tier) ?policy.Choice {
     if (pin.ref.len == 0) return null;
     for (mf.models) |*m| {
         if (!std.mem.eql(u8, m.ref, pin.ref)) continue;
@@ -56,13 +64,15 @@ pub fn resolvePin(pin: cat.Pin, mf: cat.ModelsFile, reg: *const cat.Registry, le
         const st = led.state(m.bucket);
         if (!policy.viable(b, st)) return null;
         const lam = policy.lambdaOf(b, st, now, reg.lambda_overrides, null);
+        const mul = reg.tierMultiplier(m.provider, tier);
         return .{
             .model = m,
             .bucket = b,
             .lambda = lam,
-            .cost = policy.effectiveCost(m.*, lam, est),
-            .cash = policy.cashCost(m.*, est),
+            .cost = policy.effectiveCost(m.*, lam, est, mul),
+            .cash = policy.tieredCashCost(m.*, est, mul),
             .bar = 0,
+            .tier_mul = mul,
         };
     }
     return null;
@@ -108,11 +118,12 @@ pub fn decide(
         .price_known = true,
         .warn_level = 0,
         .warn_pct = null,
+        .tier = opts.tier.toString(),
     };
 
     // 1) an explicit pin
     if (!opts.auto) {
-        if (resolvePin(pin, mf, &reg, &led, now, est)) |choice| {
+        if (resolvePin(pin, mf, &reg, &led, now, est, opts.tier)) |choice| {
             const w = warnOf(&reg, &led, choice.bucket, now);
             var obj = common;
             obj.ref = choice.model.ref;
@@ -129,11 +140,13 @@ pub fn decide(
             obj.warn_pct = w.pct;
             obj.pinned = true;
             obj.session_turns = isession.turns;
+            obj.tier_multiplier = choice.tier_mul;
             return .{
                 .choice = choice,
                 .json = try std.json.Stringify.valueAlloc(arena, obj, .{}),
                 .class = class,
                 .task = task,
+                .tier = opts.tier,
                 .pinned = true,
                 .swapped = false,
                 .reason = "none",
@@ -153,6 +166,7 @@ pub fn decide(
         .bar = policy.barFor(class, &reg),
         .require_fit = true,
         .idle_seconds = idle,
+        .tier = opts.tier,
     };
     const p = (try policy.planTurn(arena, mf.models, &reg, &led, now, lset, current, c)) orelse return null;
 
@@ -185,12 +199,14 @@ pub fn decide(
     obj.swap_reason = if (leaving) p.reason.toString() else "none";
     obj.prev_ref = if (leaving) isession.ref else "";
     obj.session_turns = next_session.turns;
+    obj.tier_multiplier = p.choice.tier_mul;
 
     return .{
         .choice = p.choice,
         .json = try std.json.Stringify.valueAlloc(arena, obj, .{}),
         .class = class,
         .task = task,
+        .tier = opts.tier,
         .pinned = false,
         .swapped = leaving,
         .reason = if (leaving) p.reason.toString() else "none",
@@ -210,6 +226,14 @@ pub fn printHuman(out: Outcome, reg: *const cat.Registry, led: *const cat.Ledger
     std.debug.print("  lambda      {d:.3}\n", .{ch.lambda});
     std.debug.print("  cash cost   ~${d:.6}\n", .{ch.cash});
     std.debug.print("  effective   ~${d:.6}\n", .{ch.cost.v});
+    if (out.tier != .standard) {
+        const offered = reg.offersFlex(ch.model.provider);
+        std.debug.print("  tier        {s}  x{d:.2}{s}\n", .{
+            out.tier.toString(),
+            ch.tier_mul,
+            if (offered) "" else "   (provider has no flex tier: full price)",
+        });
+    }
     if (!ch.model.price_known) std.debug.print("  ! price is ESTIMATED ({s})\n", .{ch.model.source});
     if (out.swapped and !std.mem.eql(u8, out.reason, "none")) {
         std.debug.print("  swapped     from {s}  ({s})\n", .{ out.prev_ref, out.reason });
