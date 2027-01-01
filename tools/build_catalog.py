@@ -49,39 +49,71 @@ def bedrock_existing() -> set[str] | None:
         return None
     return {m["modelId"] for m in d.get("modelSummaries", [])}
 
+_PRICE_CACHE: dict = {}
+_CACHE_PATH = CAT / ".bedrock-prices.json"
+
+
+def _load_price_cache() -> None:
+    global _PRICE_CACHE
+    if _CACHE_PATH.exists():
+        try:
+            _PRICE_CACHE = json.loads(_CACHE_PATH.read_text())
+            print(f"  price cache: {len(_PRICE_CACHE)} model(s) from {_CACHE_PATH.name}")
+        except Exception:
+            _PRICE_CACHE = {}
+
+
+def _save_price_cache() -> None:
+    try:
+        _CACHE_PATH.write_text(json.dumps(_PRICE_CACHE, indent=1))
+    except Exception as e:
+        print(f"  ! could not write price cache: {e}", file=sys.stderr)
+
+
 def bedrock_live_price(model_id: str) -> tuple[float, float] | None:
-    """Best-effort: pull per-1K-token input/output price for us-east-2 from the Price List API."""
+    """Per-1M-token input/output price for us-east-2, from the Price List API.
+
+    Cached: one AWS call per model, reused across runs.
+    """
+    if model_id in _PRICE_CACHE:
+        return tuple(_PRICE_CACHE[model_id])  # only successful lookups are cached
+
     d = aws_json("pricing", "get-products", "--service-code", "AmazonBedrock",
                  "--region", "us-east-1", "--max-results", "100",
                  "--filters", f'Field=model,Type=TERM_MATCH,Value={model_id}')
-    if not d:
-        return None
-    inp = out = None
-    for p in d.get("PriceList", []):
-        item = json.loads(p) if isinstance(p, str) else p
-        terms = item.get("terms", {}).get("OnDemand", {})
-        for t in terms.values():
-            for dim in t.get("priceDimensions", {}).values():
-                desc = (dim.get("description") or "").lower()
-                unit = dim.get("unit", "")
-                if "1k token" not in unit.lower():
-                    continue
-                if "batch" in desc or "cache" in desc:
-                    continue
-                usd = float(dim.get("pricePerUnit", {}).get("USD", "0") or 0)
-                if "input" in desc and inp is None:
-                    inp = usd
-                elif "output" in desc and out is None:
-                    out = usd
-    if inp is not None and out is not None:
-        return (inp * 1000.0, out * 1000.0)  # per-1K -> per-1M
-    return None
+    price = None
+    if d:
+        inp = out = None
+        for p in d.get("PriceList", []):
+            item = json.loads(p) if isinstance(p, str) else p
+            terms = item.get("terms", {}).get("OnDemand", {})
+            for t in terms.values():
+                for dim in t.get("priceDimensions", {}).values():
+                    desc = (dim.get("description") or "").lower()
+                    unit = dim.get("unit", "")
+                    if "1k token" not in unit.lower():
+                        continue
+                    if "batch" in desc or "cache" in desc:
+                        continue
+                    usd = float(dim.get("pricePerUnit", {}).get("USD", "0") or 0)
+                    if "input" in desc and inp is None:
+                        inp = usd
+                    elif "output" in desc and out is None:
+                        out = usd
+        if inp is not None and out is not None:
+            price = (inp * 1000.0, out * 1000.0)  # per-1K -> per-1M
+    if price:
+        _PRICE_CACHE[model_id] = list(price)  # never cache a failure
+    return price
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--live-bedrock", action="store_true",
                     help="query the AWS Price List API for Bedrock prices (slow; ~1 call/model)")
     args = ap.parse_args()
+
+    if args.live_bedrock:
+        _load_price_cache()
 
     quality = load(CAT / "quality.json")
     buckets_cfg = load(CAT / "buckets.json")
@@ -186,6 +218,10 @@ def main() -> int:
         except Exception as e:
             print(f"  ! catalog/manual.json unreadable: {e}", file=sys.stderr)
 
+    src: dict[str, int] = {}
+    for m in models:
+        src[m["source"]] = src.get(m["source"], 0) + 1
+
     out = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "bedrock_region": BEDROCK_REGION,
@@ -195,15 +231,18 @@ def main() -> int:
             "static_priced": sum(1 for m in models if not m["price_known"]),
             "skipped": len(skipped),
         },
+        "sources": dict(sorted(src.items())),
         "skipped": skipped,
         "models": sorted(models, key=lambda m: (m["provider"], m["cap"], m["in"])),
     }
     (CAT / "models.json").write_text(json.dumps(out, indent=1))
+    if args.live_bedrock:
+        _save_price_cache()
 
-    # keep buckets.json in sync with the catalog
-    (CAT / "buckets.json").write_text(json.dumps(buckets_cfg, indent=1))
+    # NOTE: buckets.json is hand-authored input - never rewritten here.
 
     print(f"\nWrote catalog/models.json: {out['counts']}")
+    print(f"  price sources: {out['sources']}")
     if skipped:
         print("Skipped:")
         for s in skipped:
