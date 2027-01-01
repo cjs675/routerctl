@@ -17,37 +17,51 @@ Measured on this machine (`bench/hotpath.py`):
 
 | call | p50 | p95 | notes |
 |---|---|---|---|
-| `router pick` (subprocess) | 2.78 ms | 3.73 ms | the whole cost is fork/exec + JSON; the Zig work is microseconds |
-| `router head` (subprocess) | 2.81 ms | 4.69 ms | same engine, no ledger write |
-| `router record`, ledger n=0 | 2.71 ms | 8.76 ms | |
-| `router record`, ledger n=1000 | 4.48 ms | 12.08 ms | rewriting the file |
-| `router record`, ledger n=5000 | 7.10 ms | 7.86 ms | **O(n) per request** |
+| `router pick` (subprocess) | 2.64 ms | 3.55 ms | the whole cost is fork/exec + JSON; the Zig work is microseconds |
+| `router head` (subprocess) | 2.52 ms | 2.65 ms | same engine |
+| `router record`, log n=0 | 2.61 ms | 2.73 ms | append-only |
+| `router record`, log n=1000 | 2.60 ms | 2.71 ms | **flat** |
+| `router record`, log n=10000 | 2.61 ms | 2.78 ms | **flat** |
 
-So the brain adds ~**5.5 ms per request** today, and one of those two calls gets
-slower as your ledger grows.
+So the brain adds ~**5.2 ms per request**, and — since the ledger became
+append-only — that no longer degrades as history accumulates. It is all process
+spawn; see P0 #3.
 
 ## P0 — correctness, before cleverness
 
 These are bugs, not micro-optimisations.
 
-### 1. The ledger loses writes under concurrency
+### 1. ~~The ledger loses writes under concurrency~~ — **done**
 
-`router record` is a read-modify-write of one JSON file. 64 parallel records
-produced **63 events** — one lost update. Concurrent inference would silently
-undercount spend, which is exactly the signal λ and the expiry logic depend on.
+`router record` was a read-modify-write of one JSON file: 64 parallel records
+produced **63 events**, silently undercounting the spend that λ and the expiry
+logic depend on.
 
-**Fix:** make it append-only. One line per event
-(`data/events.ndjson`) or SQLite in WAL mode. Appending is O(1), needs no lock,
-and never loses a record. Compaction folds the log into the per-bucket totals
-periodically.
+It is now an **append-only log** (`data/log.ndjson`). `record` / `observe` append
+one line under an exclusive file lock, and the view the policy consumes is *folded
+from the log* on read. Before → after:
 
-### 2. The hook blocks the proxy's event loop
+| | before | after |
+|---|---|---|
+| `record` @ n=0 | 2.71 ms | 2.61 ms |
+| `record` @ n=1000 | 4.48 ms | **2.60 ms** |
+| `record` @ n=5000 | 7.10 ms | **2.61 ms** |
+| 64 concurrent `record`s | 63/64 (**1 lost**) | **64/64** |
 
-`custom_callbacks.py` calls `subprocess.run(...)` inside `async def
-async_pre_call_hook`. That blocks the whole asyncio loop, so under concurrency
-the hooks **serialise** — N in-flight requests queue behind one another.
+A pre-existing `data/ledger.json` is migrated into the log once, on first read.
 
-**Fix (cheap):** `asyncio.create_subprocess_exec`. **Fix (right):** see #3.
+**Still open:** the log grows forever, and `pick` folds it on every call, so the
+*read* path is O(history). A 14-day window bounds the in-memory event slice, but
+this wants periodic compaction into a snapshot so reads stay small.
+
+### 2. ~~The hook blocks the proxy's event loop~~ — **fixed**
+
+`custom_callbacks.py` called `subprocess.run(...)` inside `async def
+async_pre_call_hook`, which blocked the whole asyncio loop — so under concurrency
+the hooks **serialised**, queueing N in-flight requests behind one another.
+
+The hooks now `await asyncio.create_subprocess_exec(...)`. What remains is the
+spawn itself, which #3 removes.
 
 ### 3. Kill the spawn: bridge in-process
 
@@ -113,8 +127,8 @@ described in [CLI](cli.md) (supply without a quality signal).
 ## Suggested order
 
 ```
-1. append-only ledger        (bug: lost writes, O(n) writes)
-2. FFI bridge                (deletes 2.78ms/request + event-loop blocking)
+1. ~~append-only ledger~~   (done: 64/64 concurrent, flat writes)
+2. FFI bridge                (deletes 2.64ms/request + event-loop blocking)
 3. cache-aware routing       (biggest real-money saving)
 4. backtest harness          (makes 3 measurable)
 5. flex/batch scheduler      (~50% off deferrable work)
