@@ -540,6 +540,35 @@ class JsonOutputTests(unittest.TestCase):
         for key in ["schema_version", "endpoint", "base_url", "model", "pin", "master_key_env", "master_key_set", "master_key_is_default"]:
             self.assertIn(key, clients)
 
+    def test_status_json_reports_ready_and_reason(self):
+        reg = {"providers": {"openrouter": {"enabled": True, "api_key_env": "OPENROUTER_API_KEY"}}}
+        out = io.StringIO()
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "proxy_pid", lambda: None), \
+             mock.patch.object(rc, "routerd_pid", lambda: None), \
+             mock.patch.object(rc, "healthy", lambda: False), \
+             mock.patch.object(rc, "load_catalog", lambda: ([], reg)), \
+             mock.patch.object(rc, "read_pin", lambda: ""), \
+             mock.patch.object(rc, "read_profile", lambda: None), \
+             mock.patch.object(rc, "host_port", lambda: ("127.0.0.1", 4000)), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_status(["--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["ready"], False)
+        self.assertIn("proxy_down", data["reasons"])
+
+    def test_ledger_json_no_data_is_error_payload(self):
+        out = io.StringIO()
+        with mock.patch.object(rc, "router_json", lambda *a: {}), \
+             mock.patch.object(rc, "_window_state", lambda: ""), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_ledger(["--json"])
+        self.assertEqual(code, 1)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["ok"], False)
+        self.assertEqual(data["error"]["code"], "ledger_unavailable")
+
     def test_status_json_no_secret_values(self):
         reg = {"providers": {"openrouter": {"enabled": True, "api_key_env": "OPENROUTER_API_KEY"}}}
         out = io.StringIO()
