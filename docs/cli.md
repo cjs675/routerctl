@@ -15,11 +15,12 @@ routerctl                       # build + refresh + start proxy + dashboard + sh
 routerctl tui                   # fullscreen interactive dashboard (alias: ui, board)
 routerctl setup                 # which providers do you actually have?
 routerctl pick                  # the model picker (provider -> model -> api key)
+routerctl models                # list models for your profile (alias: pick --list)
 routerctl clients               # point opencode / codex / etc at the proxy
 routerctl unpin                 # drop a pinned model, back to automatic routing
 routerctl doctor                # check the environment
-routerctl status                # proxy / daemon / litellm state
-routerctl ledger                # budgets as a table, with usage meters
+routerctl status [--json]        # proxy / daemon / litellm state
+routerctl ledger [--json]       # budgets as a table, with usage meters
 routerctl theme [name]          # list themes, or set one (persisted)
 routerctl down                  # stop the proxy
 routerctl chat                  # shell only (assume the proxy is up)
@@ -261,6 +262,20 @@ which most OpenAI-compatible clients honour. The client always sends
 request, so no harness change is needed. Anything marked **unverified** means the
 tool's config format could not be confirmed from its documentation, so the env
 vars are the safe path.
+
+### Machine-readable output
+
+For scripts and integrations (including jobctl), routerctl emits JSON:
+
+```bash
+routerctl status --json         # proxy/daemon/litellm/pin/profile/providers/endpoint
+routerctl ledger --json         # bucket spend, shadow prices, cache, window
+routerctl models --json         # models for the selected profile (ready/pinned)
+routerctl pick --list --json    # same as models --json
+routerctl queue list --json     # queued jobs (passthrough to router engine)
+```
+
+JSON output contains no secret values (custom master keys are redacted).
 
 ### The shell
 
