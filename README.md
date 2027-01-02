@@ -61,6 +61,7 @@ routerctl theme                 # list themes
 routerctl theme "maison"        # set one; it persists
 routerctl ledger                # budgets as a table, with usage meters
 routerctl status --json         # machine-readable state for scripts/integrations
+routerctl doctor --json         # readiness/credential preflight for scripts/integrations
 routerctl clients --json        # connection details for scripts/integrations
 routerctl ensure --json         # idempotent start/ready check
 routerctl pick --select <ref> --json  # pin a model non-interactively
