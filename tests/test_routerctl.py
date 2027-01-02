@@ -351,6 +351,114 @@ class ControlJsonTests(unittest.TestCase):
         self.assertIn("start_proxy", calls)
 
 
+class DoctorJsonTests(unittest.TestCase):
+    def test_doctor_json_reports_checks_and_blocking(self):
+        out = io.StringIO()
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "litellm_bin", lambda: None), \
+             mock.patch.object(rc, "proxy_pid", lambda: None), \
+             mock.patch.object(rc, "healthy", lambda: False), \
+             mock.patch.object(rc, "load_catalog", lambda: ([], {"providers": {}})), \
+             mock.patch.object(rc, "read_profile", lambda: None), \
+             mock.patch.object(rc.shutil, "which", lambda name: None), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_doctor(["--json"])
+        self.assertEqual(code, 1)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["ok"], False)
+        self.assertEqual(data["ready"], False)
+        self.assertGreater(data["blocking"], 0)
+        self.assertTrue(any(c["name"] == "litellm installed" and c["required"] for c in data["checks"]))
+        self.assertIn("blocking_checks", data["reasons"])
+
+    def test_doctor_json_ok_when_required_present(self):
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "catalog").mkdir()
+            (root / "catalog" / "models.json").write_text("[]")
+            (root / "litellm").mkdir()
+            (root / "litellm" / "config.yaml").write_text("model_list: []")
+            (root / ".env").write_text("OPENAI_API_KEY=secret\n")
+            with mock.patch.object(rc, "ROOT", root), \
+                 mock.patch.object(rc, "LITELLM_DIR", root / "litellm"), \
+                 mock.patch.object(rc, "ROUTER_BIN", root / "router"), \
+                 mock.patch.object(rc, "load_env", lambda: None), \
+                 mock.patch.object(rc, "litellm_bin", lambda: "/usr/bin/litellm"), \
+                 mock.patch.object(rc, "proxy_pid", lambda: 123), \
+                 mock.patch.object(rc, "healthy", lambda: True), \
+                 mock.patch.object(rc, "load_catalog", lambda: ([], {"providers": {}})), \
+                 mock.patch.object(rc, "read_profile", lambda: None), \
+                 mock.patch.object(rc.shutil, "which", lambda name: "/usr/bin/zig" if name == "zig" else None), \
+                 contextlib.redirect_stdout(out):
+                (root / "router").write_text("x")
+                code = rc.cmd_doctor(["--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["ok"], True)
+        self.assertEqual(data["blocking"], 0)
+        self.assertNotIn("secret", out.getvalue())
+
+    def test_doctor_json_reports_provider_credential_checks(self):
+        reg = {"providers": {"openrouter": {"enabled": True, "api_key_env": "OPENROUTER_API_KEY"}, "ollama": {"enabled": True, "local": True}}}
+        out = io.StringIO()
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "litellm_bin", lambda: "/usr/bin/litellm"), \
+             mock.patch.object(rc, "proxy_pid", lambda: 1), \
+             mock.patch.object(rc, "healthy", lambda: True), \
+             mock.patch.object(rc, "load_catalog", lambda: ([], reg)), \
+             mock.patch.object(rc, "read_profile", lambda: ["openrouter"]), \
+             mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "real-secret"}, clear=False), \
+             mock.patch.object(rc.shutil, "which", lambda name: "/usr/bin/zig"), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_doctor(["--json"])
+        data = json.loads(out.getvalue())
+        names = [c["name"] for c in data["checks"]]
+        self.assertIn("credential:openrouter", names)
+        self.assertNotIn("real-secret", out.getvalue())
+
+
+class JsonErrorNormalizationTests(unittest.TestCase):
+    def test_models_json_empty_has_ok(self):
+        out = io.StringIO()
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "load_catalog", lambda: ([], {"providers": {}})), \
+             mock.patch.object(rc, "read_profile", lambda: None), \
+             mock.patch.object(rc, "read_pin", lambda: ""), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_models(["--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["ok"], True)
+        self.assertEqual(data["models"], [])
+
+    def test_clients_json_has_ok(self):
+        out = io.StringIO()
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "host_port", lambda: ("127.0.0.1", 4000)), \
+             mock.patch.object(rc, "master_key", lambda: "sk-local-dev"), \
+             mock.patch.object(rc, "read_pin", lambda: ""), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_clients(["--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["ok"], True)
+
+    def test_unknown_command_json_returns_error(self):
+        out = io.StringIO()
+        err = io.StringIO()
+        with mock.patch.object(sys, "argv", ["routerctl", "bogus", "--json"]), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = rc.main()
+        self.assertEqual(code, 2)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["ok"], False)
+        self.assertEqual(data["error"]["code"], "unknown_command")
+
+
 class PickJsonTests(unittest.TestCase):
     def test_pick_select_json_pins_and_reports(self):
         models = [
