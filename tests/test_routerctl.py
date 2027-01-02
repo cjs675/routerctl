@@ -264,6 +264,100 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class ClientsJsonTests(unittest.TestCase):
+    def test_clients_json_reports_endpoint_and_pin_without_secret(self):
+        out = io.StringIO()
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "host_port", lambda: ("127.0.0.1", 4000)), \
+             mock.patch.object(rc, "master_key", lambda: "sk-secret-custom"), \
+             mock.patch.object(rc, "read_pin", lambda: "bedrock/test-model"), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_clients(["--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["endpoint"], "http://127.0.0.1:4000/v1")
+        self.assertEqual(data["base_url"], "http://127.0.0.1:4000/v1")
+        self.assertEqual(data["model"], "auto")
+        self.assertEqual(data["pin"], "bedrock/test-model")
+        self.assertEqual(data["master_key_env"], "LITELLM_MASTER_KEY")
+        self.assertTrue(data["master_key_set"])
+        self.assertFalse(data["master_key_is_default"])
+        self.assertNotIn("sk-secret-custom", out.getvalue())
+        self.assertNotIn("api_key", data)
+        self.assertNotIn("OPENAI_API_KEY", data.get("env", {}))
+
+    def test_clients_json_default_key_is_marked_default(self):
+        out = io.StringIO()
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "host_port", lambda: ("127.0.0.1", 4000)), \
+             mock.patch.object(rc, "master_key", lambda: "sk-local-dev"), \
+             mock.patch.object(rc, "read_pin", lambda: ""), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_clients(["--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertTrue(data["master_key_is_default"])
+        self.assertEqual(data["pin"], "")
+
+
+class PickJsonTests(unittest.TestCase):
+    def test_pick_select_json_pins_and_reports(self):
+        models = [
+            {"ref": "bedrock/m2", "provider": "bedrock", "cap": 90, "in": 1.0, "out": 2.0, "bucket": "br", "id": "m2", "source": "test"},
+        ]
+        reg = {"providers": {"bedrock": {"enabled": True, "auth": "aws-iam"}}}
+        out = io.StringIO()
+        pins = []
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "load_catalog", lambda: (models, reg)), \
+             mock.patch.object(rc, "aws_ok", lambda: True), \
+             mock.patch.object(rc, "write_pin", lambda ref, prov="": pins.append((ref, prov))), \
+             mock.patch.object(rc, "host_port", lambda: ("127.0.0.1", 4000)), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_pick(["--select", "bedrock/m2", "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["ok"], True)
+        self.assertEqual(data["selected"], "bedrock/m2")
+        self.assertEqual(data["provider"], "bedrock")
+        self.assertEqual(data["pin"], "bedrock/m2")
+        self.assertEqual(data["model"], "auto")
+        self.assertEqual(data["endpoint"], "http://127.0.0.1:4000/v1")
+        self.assertEqual(pins, [("bedrock/m2", "bedrock")])
+
+    def test_pick_auto_json_clears_pin(self):
+        out = io.StringIO()
+        pins = []
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "load_catalog", lambda: ([], {"providers": {}})), \
+             mock.patch.object(rc, "write_pin", lambda ref, prov="": pins.append((ref, prov))), \
+             mock.patch.object(rc, "host_port", lambda: ("127.0.0.1", 4000)), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_pick(["--auto", "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["ok"], True)
+        self.assertEqual(data["pin"], "")
+        self.assertEqual(data["model"], "auto")
+        self.assertEqual(pins, [("", "")])
+
+    def test_pick_select_json_unknown_provider(self):
+        out = io.StringIO()
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "load_catalog", lambda: ([], {"providers": {}})), \
+             mock.patch.object(rc, "host_port", lambda: ("127.0.0.1", 4000)), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_pick(["--select", "nope/m", "--json"])
+        self.assertEqual(code, 2)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["ok"], False)
+        self.assertEqual(data["error"]["code"], "unknown_provider")
+
+
 class JsonOutputTests(unittest.TestCase):
     def test_status_json_reports_state(self):
         out = io.StringIO()
@@ -284,6 +378,7 @@ class JsonOutputTests(unittest.TestCase):
             code = rc.cmd_status(["--json"])
         self.assertEqual(code, 0)
         data = json.loads(out.getvalue())
+        self.assertEqual(data["schema_version"], 1)
         self.assertEqual(data["proxy"], "up")
         self.assertEqual(data["daemon"], "up")
         self.assertEqual(data["litellm"], "up")
@@ -305,6 +400,7 @@ class JsonOutputTests(unittest.TestCase):
             code = rc.cmd_ledger(["--json"])
         self.assertEqual(code, 0)
         data = json.loads(out.getvalue())
+        self.assertEqual(data["schema_version"], 1)
         self.assertEqual(data["buckets"][0]["id"], "b1")
         self.assertEqual(data["events"], 3)
         self.assertEqual(data["window"], "22:00-06:00 local  (open now)")
@@ -329,6 +425,7 @@ class JsonOutputTests(unittest.TestCase):
             code = rc.cmd_pick(["--list", "--json"])
         self.assertEqual(code, 0)
         data = json.loads(out.getvalue())
+        self.assertEqual(data["schema_version"], 1)
         self.assertEqual(data["pin"], "bedrock/m2")
         self.assertEqual(data["profile"], ["bedrock"])
         refs = [m["ref"] for m in data["models"]]
@@ -352,7 +449,46 @@ class JsonOutputTests(unittest.TestCase):
             code = rc.cmd_models(["--json"])
         self.assertEqual(code, 0)
         data = json.loads(out.getvalue())
+        self.assertEqual(data["schema_version"], 1)
         self.assertEqual([m["ref"] for m in data["models"]], ["bedrock/m2"])
+
+    def test_json_contract_keys_are_stable(self):
+        # Minimal contract lock for jobctl integration: keys must exist.
+        status_out = io.StringIO()
+        reg = {"providers": {"openrouter": {"enabled": True, "api_key_env": "OPENROUTER_API_KEY"}}}
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "proxy_pid", lambda: None), \
+             mock.patch.object(rc, "routerd_pid", lambda: None), \
+             mock.patch.object(rc, "healthy", lambda: False), \
+             mock.patch.object(rc, "load_catalog", lambda: ([], reg)), \
+             mock.patch.object(rc, "read_pin", lambda: ""), \
+             mock.patch.object(rc, "read_profile", lambda: None), \
+             mock.patch.object(rc, "host_port", lambda: ("127.0.0.1", 4000)), \
+             contextlib.redirect_stdout(status_out):
+            rc.cmd_status(["--json"])
+        status = json.loads(status_out.getvalue())
+        for key in ["schema_version", "proxy", "daemon", "litellm", "pin", "profile", "providers", "endpoint"]:
+            self.assertIn(key, status)
+
+        ledger_out = io.StringIO()
+        with mock.patch.object(rc, "router_json", lambda *a: {"buckets": [], "events": 0}), \
+             mock.patch.object(rc, "_window_state", lambda: "always open"), \
+             contextlib.redirect_stdout(ledger_out):
+            rc.cmd_ledger(["--json"])
+        ledger = json.loads(ledger_out.getvalue())
+        for key in ["schema_version", "buckets", "window"]:
+            self.assertIn(key, ledger)
+
+        clients_out = io.StringIO()
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "host_port", lambda: ("127.0.0.1", 4000)), \
+             mock.patch.object(rc, "master_key", lambda: "sk-local-dev"), \
+             mock.patch.object(rc, "read_pin", lambda: ""), \
+             contextlib.redirect_stdout(clients_out):
+            rc.cmd_clients(["--json"])
+        clients = json.loads(clients_out.getvalue())
+        for key in ["schema_version", "endpoint", "base_url", "model", "pin", "master_key_env", "master_key_set", "master_key_is_default"]:
+            self.assertIn(key, clients)
 
     def test_status_json_no_secret_values(self):
         reg = {"providers": {"openrouter": {"enabled": True, "api_key_env": "OPENROUTER_API_KEY"}}}
