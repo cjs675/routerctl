@@ -289,7 +289,8 @@ JSON output contains no secret values (custom master keys are redacted).
 Contract (schema_version 1):
 
 - Every routerctl JSON payload includes `schema_version`.
-- Success payloads include command-specific fields; selection commands include `ok`.
+- Success payloads include command-specific fields; control/selection commands include `ok`.
+- `status --json` includes `ready` (bool) and `reasons` (e.g. `proxy_down`, `daemon_down`, `litellm_down`) for machine health checks.
 - Failures in JSON mode return nonzero and `{"schema_version":1,"ok":false,"error":{"code":"...","message":"..."},...}`.
 - `model` is the value clients should send (`"auto"`); the pinned route is reported separately as `pin`/`selected`.
 - This is a local control-plane contract; JSON is intentionally human-debuggable and stable. No protobuf/binary protocol is needed.
