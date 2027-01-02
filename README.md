@@ -23,17 +23,28 @@ Spend-aware, expiry-first model routing engine and proxy control plane for LLM c
 
 ### Install the CLI (prebuilt, no Zig required)
 
-On macOS or Linux, install the prebuilt engine and CLI:
+The v0.2.0 release has not been published yet. Its release workflow will publish
+the no-Zig installer and package-manager assets. Until then, use a source
+checkout, which requires Zig 0.17.1+ and Python 3.11+:
 
 ```bash
-curl -fsSL https://github.com/cjs675/routerctl/releases/latest/download/install.sh | sh
+git clone https://github.com/cjs675/routerctl.git
+cd routerctl
+zig build
+./routerctl install
+```
+
+After v0.2.0 is published, install the prebuilt engine and CLI on macOS or Linux:
+
+```bash
+curl -fsSL https://github.com/cjs675/routerctl/releases/download/v0.2.0/install.sh | sh
 ```
 
 This supports macOS Intel/Apple Silicon and Linux x86_64/ARM64. It installs the
 app under `~/.local/share/routerctl` and adds `routerctl` and `router` launchers
 under `~/.local/bin`. It requires Python 3.11+, `curl`, and `tar`; users do **not**
 need Zig. To inspect the installer before running it, download
-[install.sh](https://github.com/cjs675/routerctl/releases/latest/download/install.sh)
+[install.sh](https://github.com/cjs675/routerctl/releases/download/v0.2.0/install.sh)
 and run it locally.
 
 The router engine is bundled. The LiteLLM proxy is a separate Python dependency:
@@ -58,7 +69,7 @@ credentials with `routerctl setup`.
 Homebrew can install the formula attached to each GitHub release:
 
 ```bash
-brew install --formula https://github.com/cjs675/routerctl/releases/latest/download/routerctl.rb
+brew install --formula https://github.com/cjs675/routerctl/releases/download/v0.2.0/routerctl.rb
 ```
 
 For Homebrew and Linux package installs, run `routerctl --version` once to
@@ -69,14 +80,14 @@ matching asset using the architecture reported by `dpkg`:
 
 ```bash
 arch="$(dpkg --print-architecture)"
-curl -LO "https://github.com/cjs675/routerctl/releases/latest/download/routerctl-linux-${arch}.deb"
+curl -LO "https://github.com/cjs675/routerctl/releases/download/v0.2.0/routerctl-linux-${arch}.deb"
 sudo apt install "./routerctl-linux-${arch}.deb"
 ```
 
 Arch users can build/install the release package with its generated recipe:
 
 ```bash
-curl -LO https://github.com/cjs675/routerctl/releases/latest/download/PKGBUILD
+curl -LO https://github.com/cjs675/routerctl/releases/download/v0.2.0/PKGBUILD
 makepkg -si
 ```
 

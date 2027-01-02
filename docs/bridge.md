@@ -58,6 +58,10 @@ Two rules the bridge follows:
 
 ## Running it
 
+The v0.2.0 prebuilt release has not been published yet. Until it is available,
+install from a source checkout. The commands below apply after the release is
+published.
+
 ```bash
 # For a prebuilt CLI install, from its app directory:
 uv venv .venv --python 3.12

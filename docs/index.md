@@ -87,10 +87,13 @@ python3 tools/queue_run.py --dry-run   # then drain it
 
 ## Get started
 
-Install the prebuilt CLI and engine on macOS or Linux; Zig is not required:
+The v0.2.0 release has not been published yet. Its release workflow will publish
+the no-Zig installer and package-manager assets. Until then, install from a
+source checkout, which requires Zig 0.17.1+ and Python 3.11+. After v0.2.0 is
+published, install the prebuilt CLI and engine on macOS or Linux:
 
 ```bash
-curl -fsSL https://github.com/cjs675/routerctl/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/cjs675/routerctl/releases/download/v0.2.0/install.sh | sh
 ```
 
 The proxy uses LiteLLM, installed in the app's Python virtual environment:
@@ -128,7 +131,7 @@ provider. `routerctl ledger` shows recorded spend and configured budget data.
 
 ```bash
 # 1. install the prebuilt CLI and engine (no Zig toolchain)
-curl -fsSL https://github.com/cjs675/routerctl/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/cjs675/routerctl/releases/download/v0.2.0/install.sh | sh
 
 # 2. install the proxy dependency
 cd "${XDG_DATA_HOME:-$HOME/.local/share}/routerctl"

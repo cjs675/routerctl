@@ -5,7 +5,7 @@ section, "Picking this up", is retained as a historical development handoff.
 
 ---
 
-## [0.2.0] - 2027-01-02
+## [Unreleased]
 
 ### Added
 

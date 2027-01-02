@@ -36,10 +36,14 @@ The CLI and embeddable Zig library are separate. A prebuilt CLI/engine install
 does not require Zig; Zig is needed only for source builds and `zig fetch` library
 consumption.
 
-On macOS or Linux, the no-Zig installer is:
+The v0.2.0 release has not been published yet. Its release workflow will publish
+the no-Zig installer and package-manager assets. Until then, install from a source
+checkout, which requires Zig 0.17.1+ and Python 3.11+.
+
+On macOS or Linux, install the prebuilt CLI after v0.2.0 is published:
 
 ```bash
-curl -fsSL https://github.com/cjs675/routerctl/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/cjs675/routerctl/releases/download/v0.2.0/install.sh | sh
 ```
 
 It verifies the release archive checksum, installs under
@@ -48,7 +52,7 @@ macOS Intel/Apple Silicon and Linux x86_64/ARM64. Homebrew can install the
 release formula with:
 
 ```bash
-brew install --formula https://github.com/cjs675/routerctl/releases/latest/download/routerctl.rb
+brew install --formula https://github.com/cjs675/routerctl/releases/download/v0.2.0/routerctl.rb
 ```
 
 For Homebrew and Linux package installs, run `routerctl --version` once before
@@ -57,7 +61,7 @@ setting up LiteLLM; the launcher initializes the writable per-user app directory
 Debian/Ubuntu releases include `amd64` and `arm64` `.deb` packages. Download the
 asset matching `dpkg --print-architecture`, then install it with
 `sudo apt install ./routerctl-linux-<architecture>.deb`. Arch users can download
-the release `PKGBUILD` and run `makepkg -si`. Fedora/RHEL and Alpine users can
+the v0.2.0 `PKGBUILD` and run `makepkg -si`. Fedora/RHEL and Alpine users can
 use the prebuilt tarball installer. These are release
 downloads, not indexed in the distributions' default repositories; signed
 central repositories and package-index submissions require separate maintainer
