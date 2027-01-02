@@ -90,7 +90,7 @@ python3 tools/queue_run.py --dry-run   # then drain it
 The v0.2.0 release has not been published yet. Its release workflow will publish
 the no-Zig installer and package-manager assets. Until then, install from a
 source checkout, which requires Zig 0.17.1+ and Python 3.11+. After v0.2.0 is
-published, install the prebuilt CLI and engine on macOS or Linux:
+published, install the prebuilt CLI and engine on Apple Silicon macOS or Linux:
 
 ```bash
 curl -fsSL https://github.com/cjs675/routerctl/releases/download/v0.2.0/install.sh | sh

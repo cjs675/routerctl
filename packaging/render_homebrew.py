@@ -29,30 +29,28 @@ def main() -> int:
             raise SystemExit(f"missing release archive: {path}")
         return filename, digest(path)
 
-    urls = {
-        ("macos", "aarch64"): asset("macos", "aarch64"),
-        ("macos", "x86_64"): asset("macos", "x86_64"),
-        ("linux", "aarch64"): asset("linux", "aarch64"),
-        ("linux", "x86_64"): asset("linux", "x86_64"),
-    }
-
-    def platform_block(os_name: str) -> str:
-        arm_file, arm_hash = urls[(os_name, "aarch64")]
-        intel_file, intel_hash = urls[(os_name, "x86_64")]
-        return f"""  on_{os_name} do
+    macos_file, macos_hash = asset("macos", "aarch64")
+    linux_arm_file, linux_arm_hash = asset("linux", "aarch64")
+    linux_x86_file, linux_x86_hash = asset("linux", "x86_64")
+    macos_block = f"""  on_macos do
     on_arm do
-      url \"https://github.com/cjs675/routerctl/releases/download/v{version}/{arm_file}\"
-      sha256 \"{arm_hash}\"
+      url \"https://github.com/cjs675/routerctl/releases/download/v{version}/{macos_file}\"
+      sha256 \"{macos_hash}\"
+    end
+  end
+"""
+    linux_block = f"""  on_linux do
+    on_arm do
+      url \"https://github.com/cjs675/routerctl/releases/download/v{version}/{linux_arm_file}\"
+      sha256 \"{linux_arm_hash}\"
     end
     on_intel do
-      url \"https://github.com/cjs675/routerctl/releases/download/v{version}/{intel_file}\"
-      sha256 \"{intel_hash}\"
+      url \"https://github.com/cjs675/routerctl/releases/download/v{version}/{linux_x86_file}\"
+      sha256 \"{linux_x86_hash}\"
     end
   end
 """
 
-    macos_block = platform_block("macos")
-    linux_block = platform_block("linux")
     formula = f"""class Routerctl < Formula
   desc \"Spend-aware model routing control plane and engine\"
   homepage \"https://github.com/cjs675/routerctl\"

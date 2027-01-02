@@ -13,11 +13,23 @@ case "$system" in
     *) echo "routerctl prebuilt installs support Linux and macOS, not $system" >&2; exit 1 ;;
 esac
 
+if [ "$system" = "Darwin" ] && [ "$machine" = "x86_64" ]; then
+    arm_capable="$(sysctl -n hw.optional.arm64 2>/dev/null || printf '0')"
+    if [ "$arm_capable" = "1" ]; then
+        machine="arm64"
+    fi
+fi
+
 case "$machine" in
     x86_64|amd64) arch="x86_64" ;;
     aarch64|arm64) arch="aarch64" ;;
     *) echo "routerctl prebuilt installs do not support architecture $machine" >&2; exit 1 ;;
 esac
+
+if [ "$os" = "macos" ] && [ "$arch" = "x86_64" ]; then
+    echo "prebuilt routerctl supports Apple Silicon Macs only; Intel Macs need a source build" >&2
+    exit 1
+fi
 
 command -v curl >/dev/null 2>&1 || { echo "curl is required" >&2; exit 1; }
 command -v tar >/dev/null 2>&1 || { echo "tar is required" >&2; exit 1; }

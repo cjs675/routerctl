@@ -40,7 +40,8 @@ The v0.2.0 release has not been published yet. Its release workflow will publish
 the no-Zig installer and package-manager assets. Until then, install from a source
 checkout, which requires Zig 0.17.1+ and Python 3.11+.
 
-On macOS or Linux, install the prebuilt CLI after v0.2.0 is published:
+On Apple Silicon macOS or Linux, install the prebuilt CLI after v0.2.0 is
+published:
 
 ```bash
 curl -fsSL https://github.com/cjs675/routerctl/releases/download/v0.2.0/install.sh | sh
@@ -48,7 +49,8 @@ curl -fsSL https://github.com/cjs675/routerctl/releases/download/v0.2.0/install.
 
 It verifies the release archive checksum, installs under
 `~/.local/share/routerctl`, and adds launchers under `~/.local/bin`. It supports
-macOS Intel/Apple Silicon and Linux x86_64/ARM64. Homebrew can install the
+Apple Silicon macOS and Linux x86_64/ARM64. Intel Macs need a source build.
+Homebrew can install the
 release formula with:
 
 ```bash

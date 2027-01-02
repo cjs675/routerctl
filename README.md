@@ -40,7 +40,7 @@ After v0.2.0 is published, install the prebuilt engine and CLI on macOS or Linux
 curl -fsSL https://github.com/cjs675/routerctl/releases/download/v0.2.0/install.sh | sh
 ```
 
-This supports macOS Intel/Apple Silicon and Linux x86_64/ARM64. It installs the
+This supports Apple Silicon macOS and Linux x86_64/ARM64. It installs the
 app under `~/.local/share/routerctl` and adds `routerctl` and `router` launchers
 under `~/.local/bin`. It requires Python 3.11+, `curl`, and `tar`; users do **not**
 need Zig. To inspect the installer before running it, download
@@ -66,7 +66,7 @@ credentials with `routerctl setup`.
 
 ### Install with a package manager
 
-Homebrew can install the formula attached to each GitHub release:
+Homebrew can install the formula on Apple Silicon macOS and Linux:
 
 ```bash
 brew install --formula https://github.com/cjs675/routerctl/releases/download/v0.2.0/routerctl.rb

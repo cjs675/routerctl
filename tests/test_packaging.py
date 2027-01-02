@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import os
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -69,6 +70,61 @@ class PackageLauncherTests(unittest.TestCase):
             )
             self.assertEqual(second.stdout.strip(), "2.0")
             self.assertEqual(profile.read_text(), '{"provider":"openrouter"}\n')
+
+
+class HomebrewFormulaTests(unittest.TestCase):
+    def test_formula_renders_without_an_intel_macos_archive(self):
+        with tempfile.TemporaryDirectory() as td:
+            release = Path(td)
+            for name in (
+                "routerctl-macos-aarch64.tar.gz",
+                "routerctl-linux-aarch64.tar.gz",
+                "routerctl-linux-x86_64.tar.gz",
+            ):
+                (release / name).write_bytes(b"release archive")
+
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "packaging" / "render_homebrew.py"),
+                    "v0.2.0",
+                    str(release),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            formula = (release / "routerctl.rb").read_text()
+
+            self.assertIn("routerctl-macos-aarch64.tar.gz", formula)
+            self.assertIn("routerctl-linux-x86_64.tar.gz", formula)
+            self.assertNotIn("routerctl-macos-x86_64.tar.gz", formula)
+
+
+class InstallerArchitectureTests(unittest.TestCase):
+    def test_intel_macos_is_rejected_before_download(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            uname = fake_bin / "uname"
+            uname.write_text(
+                '#!/bin/sh\ncase "$1" in -s) echo Darwin;; -m) echo x86_64;; esac\n'
+            )
+            uname.chmod(0o755)
+            sysctl = fake_bin / "sysctl"
+            sysctl.write_text("#!/bin/sh\necho 0\n")
+            sysctl.chmod(0o755)
+
+            result = subprocess.run(
+                ["sh", str(ROOT / "packaging" / "install.sh")],
+                capture_output=True,
+                text=True,
+                env=os.environ | {"HOME": str(root), "PATH": f"{fake_bin}:/usr/bin:/bin"},
+            )
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("Intel Macs need a source build", result.stderr)
 
 
 if __name__ == "__main__":

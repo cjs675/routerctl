@@ -9,7 +9,7 @@ section, "Picking this up", is retained as a historical development handoff.
 
 ### Added
 
-- **Prebuilt CLI releases.** macOS Intel/Apple Silicon and Linux x86_64/ARM64
+- **Prebuilt CLI releases.** Apple Silicon macOS and Linux x86_64/ARM64
   archives bundle the Zig engine; the curl installer, Homebrew formula,
   Debian/Ubuntu packages, and Arch `PKGBUILD` install without a user-installed
   Zig toolchain. LiteLLM remains a separately installed Python dependency.

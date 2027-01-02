@@ -21,9 +21,6 @@ jobs:
             arch: aarch64
             target: aarch64-linux-musl
           - os: macos
-            arch: x86_64
-            target: x86_64-macos
-          - os: macos
             arch: aarch64
             target: aarch64-macos
     steps:

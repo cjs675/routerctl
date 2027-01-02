@@ -30,7 +30,7 @@ Depends: python3 (>= 3.11)
 Section: utils
 Priority: optional
 Description: Spend-aware model routing control plane and engine
- Prebuilt router engine and CLI for macOS/Linux-compatible clients.
+ Prebuilt router engine and CLI for Linux.
 EOF
 
 mkdir -p "$(dirname "$output")"
