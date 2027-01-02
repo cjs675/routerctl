@@ -268,14 +268,26 @@ vars are the safe path.
 For scripts and integrations (including jobctl), routerctl emits JSON:
 
 ```bash
-routerctl status --json         # proxy/daemon/litellm/pin/profile/providers/endpoint
-routerctl ledger --json         # bucket spend, shadow prices, cache, window
-routerctl models --json         # models for the selected profile (ready/pinned)
-routerctl pick --list --json    # same as models --json
-routerctl queue list --json     # queued jobs (passthrough to router engine)
+routerctl status --json                # proxy/daemon/litellm/pin/profile/providers/endpoint
+routerctl clients --json               # endpoint/model/pin + master-key presence (no secret)
+routerctl clients --env --json         # write .env and report the same payload
+routerctl ledger --json                # bucket spend, shadow prices, cache, window
+routerctl models --json                # models for the selected profile (ready/pinned)
+routerctl pick --list --json           # same as models --json
+routerctl pick --select <ref> --json   # pin a model, return selection/pin/endpoint
+routerctl pick --auto --json           # clear pin, return auto-routing state
+routerctl queue list --json            # queued jobs (passthrough to router engine)
 ```
 
 JSON output contains no secret values (custom master keys are redacted).
+
+Contract (schema_version 1):
+
+- Every routerctl JSON payload includes `schema_version`.
+- Success payloads include command-specific fields; selection commands include `ok`.
+- Failures in JSON mode return nonzero and `{"schema_version":1,"ok":false,"error":{"code":"...","message":"..."},...}`.
+- `model` is the value clients should send (`"auto"`); the pinned route is reported separately as `pin`/`selected`.
+- This is a local control-plane contract; JSON is intentionally human-debuggable and stable. No protobuf/binary protocol is needed.
 
 ### The shell
 
