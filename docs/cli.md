@@ -22,7 +22,9 @@ routerctl doctor                # check the environment
 routerctl status [--json]        # proxy / daemon / litellm state
 routerctl ledger [--json]       # budgets as a table, with usage meters
 routerctl theme [name]          # list themes, or set one (persisted)
-routerctl down                  # stop the proxy
+routerctl ensure [--json]       # start proxy/daemon if needed (alias: up)
+routerctl unpin [--json]        # clear pinned model
+routerctl down [--json]         # stop the proxy
 routerctl chat                  # shell only (assume the proxy is up)
 routerctl head | pool | rebalance            # passthrough to router
 routerctl backtest | queue | profile | session   # ... and the rest of the engine
@@ -276,6 +278,9 @@ routerctl models --json                # models for the selected profile (ready/
 routerctl pick --list --json           # same as models --json
 routerctl pick --select <ref> --json   # pin a model, return selection/pin/endpoint
 routerctl pick --auto --json           # clear pin, return auto-routing state
+routerctl ensure --json                # idempotent start/ready check
+routerctl unpin --json                 # clear pin (idempotent)
+routerctl down --json                  # stop services (idempotent)
 routerctl queue list --json            # queued jobs (passthrough to router engine)
 ```
 
