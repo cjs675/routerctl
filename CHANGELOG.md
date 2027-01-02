@@ -35,12 +35,12 @@ changes are grouped by milestone rather than by release. The final section,
 ### Added
 
 - **Machine-readable output.** `routerctl status --json`, `routerctl clients --json`,
-  `routerctl ledger --json`, `routerctl models --json`, and `routerctl pick --list --json`
+  `routerctl doctor --json`, `routerctl ledger --json`, `routerctl models --json`, and `routerctl pick --list --json`
   emit JSON for scripts and integrations (no secret values). `routerctl pick --select <ref> --json`
   and `routerctl pick --auto --json` pin/clear non-interactively with JSON responses.
   `routerctl ensure --json`, `routerctl unpin --json`, and `routerctl down --json` provide
   idempotent control commands for automation. JSON payloads carry `schema_version: 1`, status
-  reports `ready`/`reasons`, and JSON failures return `ok:false` with an error code; `routerctl queue list --json`
+  reports `ready`/`reasons`, doctor reports readiness/credential checks, and JSON failures return `ok:false` with an error code and stable exit codes; `routerctl queue list --json`
   remains available via the router engine passthrough.
 - **Post-pick client guidance.** `routerctl pick` now prints the OpenAI-compatible
   base URL, master key, `model: "auto"` and `routerctl clients` / `--env`
