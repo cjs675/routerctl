@@ -8,26 +8,13 @@ docs_dir: docs
 theme:
   name: material
   features:
-    - navigation.sections
+    - navigation.tabs
     - navigation.top
     - content.code.copy
-    - search.suggest
-    - toc.follow
   palette:
-    - media: "(prefers-color-scheme: light)"
-      scheme: default
+    - scheme: default
       primary: deep purple
       accent: deep purple
-      toggle:
-        icon: material/weather-night
-        name: Switch to dark mode
-    - media: "(prefers-color-scheme: dark)"
-      scheme: slate
-      primary: deep purple
-      accent: deep purple
-      toggle:
-        icon: material/weather-sunny
-        name: Switch to light mode
 
 extra_css:
   - stylesheets/extra.css
