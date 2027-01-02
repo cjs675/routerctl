@@ -34,10 +34,12 @@ changes are grouped by milestone rather than by release. The final section,
 
 ### Added
 
-- **Machine-readable output.** `routerctl status --json`, `routerctl ledger --json`,
-  `routerctl models --json`, and `routerctl pick --list --json` emit JSON for
-  scripts and integrations (no secret values). `routerctl queue list --json` was
-  already available via the router engine passthrough.
+- **Machine-readable output.** `routerctl status --json`, `routerctl clients --json`,
+  `routerctl ledger --json`, `routerctl models --json`, and `routerctl pick --list --json`
+  emit JSON for scripts and integrations (no secret values). `routerctl pick --select <ref> --json`
+  and `routerctl pick --auto --json` pin/clear non-interactively with JSON responses.
+  JSON payloads carry `schema_version: 1` and a documented contract; `routerctl queue list --json`
+  remains available via the router engine passthrough.
 - **Post-pick client guidance.** `routerctl pick` now prints the OpenAI-compatible
   base URL, master key, `model: "auto"` and `routerctl clients` / `--env`
   commands instead of only pointing at `./routerctl`. In the dashboard, pinning a
