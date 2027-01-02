@@ -1,28 +1,121 @@
 # router
 
-Spend-aware, expiry-first model routing for LLM clients.
+[![GitHub Release](https://img.shields.io/github/v/release/cjs675/routerctl?include_prereleases&logo=github)](https://github.com/cjs675/routerctl/releases)
+[![Zig](https://img.shields.io/badge/zig-0.17.0+-orange?logo=zig)](https://ziglang.org)
+[![License: MIT](https://img.shields.io/github/license/cjs675/routerctl)](LICENSE)
+[![CI](https://github.com/cjs675/routerctl/actions/workflows/test.yml/badge.svg)](https://github.com/cjs675/routerctl/actions/workflows/test.yml)
+[![Docs](https://github.com/cjs675/routerctl/actions/workflows/docs.yml/badge.svg)](https://cjs675.github.io/routerctl/)
 
-[![docs](https://github.com/cjs675/routerctl/actions/workflows/docs.yml/badge.svg)](https://cjs675.github.io/routerctl/)
-[![site](https://img.shields.io/badge/docs-cjs675.github.io%2Frouterctl-blue)](https://cjs675.github.io/routerctl/)
+Spend-aware, expiry-first model routing engine and proxy control plane for LLM clients. Available as a standalone CLI control plane and embeddable Zig package.
 
-`routerctl` is a local control plane that picks models by real cost (including expiring credits), runs a LiteLLM proxy, and exposes a stable CLI/JSON interface for humans and automation.
+## Table of Contents
 
-## Quick start
+1. [Installation](#installation)
+2. [Quick Start (Zig Package)](#quick-start-zig-package)
+3. [Key Features & Design Notes](#key-features--design-notes)
+4. [CLI & Control Plane](#cli--control-plane)
+5. [Development](#development)
+6. [Documentation](#documentation)
+7. [License](#license)
+
+## Installation
+
+### Add to `build.zig.zon`
+
+Add the package directly with `zig fetch`:
 
 ```bash
-uv pip install "litellm[proxy]"
-./routerctl install
-routerctl
+zig fetch --save git+https://github.com/cjs675/routerctl#v0.1.0
 ```
 
-`routerctl` builds the engine, starts the proxy, and opens the dashboard. Press `s` for the shell, `c` for client connection details, or `q` to quit.
+Or add it manually to `build.zig.zon`:
 
-## Use with your own tool
+```zig
+.{
+    .name = .my_app,
+    .version = "0.1.0",
+    .dependencies = .{
+        .router = .{
+            .url = "git+https://github.com/cjs675/routerctl#v0.1.0",
+            .hash = "...", // populated automatically by zig build
+        },
+    },
+    .paths = .{ "" },
+}
+```
+
+### Import into `build.zig`
+
+Wire the module into your compilation target:
+
+```zig
+const router_dep = b.dependency("router", .{
+    .target = target,
+    .optimize = optimize,
+});
+
+exe.root_module.addImport("router", router_dep.module("router"));
+```
+
+### Install CLI & Proxy
 
 ```bash
-routerctl pick
-routerctl clients
-routerctl clients --env
+uv pip install "litellm[proxy]"     # transport proxy
+./routerctl install                 # install CLI wrapper on PATH
+routerctl                           # start proxy + fullscreen dashboard
+```
+
+## Quick Start (Zig Package)
+
+Import `router` directly in your application code:
+
+```zig
+const std = @import("std");
+const router = @import("router");
+
+pub fn main() !void {
+    // 1. Deliberately cheap, zero-allocation task classification
+    const task = "add a sort option to the toolbar";
+    const class = router.classify(task);
+    std.debug.print("Task class: {s}\n", .{@tagName(class)}); // .code
+
+    // 2. Compute effective cost with LP dual shadow price (lambda) and flex tier multiplier
+    const est = router.Est.forPrompt(task);
+    const model = router.Model{
+        .ref = "bedrock/anthropic.claude-sonnet-4",
+        .provider = "bedrock",
+        .id = "anthropic.claude-sonnet-4",
+        .in = 3.0,   // $3.00 / 1M input tokens
+        .out = 15.0, // $15.00 / 1M output tokens
+        .cap = 85,
+        .bucket = "bedrock_credit",
+    };
+
+    // Unexhausted credits have lambda = 0.0 (mathematically free via complementary slackness)
+    const lambda_credit = 0.0;
+    const cost = router.effectiveCost(model, lambda_credit, est, 1.0);
+    std.debug.print("Effective cost: ${d:.6}\n", .{cost.v}); // $0.000000
+}
+```
+
+## Key Features & Design Notes
+
+- **Zero-Allocation Classification**: `router.classify` runs entirely on stack buffers with zero heap allocations, mapping prompts to capability bars ($b_k$) in sub-microseconds.
+- **LP Dual Shadow Price Solver**: `router.rebalance` computes marginal dollar valuations ($\pi_j$) and effective weights ($\lambda_j$) via subgradient ascent in pure Zig.
+- **Mathematical Expiry-First Derivation**: Complementary slackness guarantees unexhausted credits have $\pi_j = 0 \implies \lambda_j = 0$, mathematically ensuring expiring credits burn before touching real cash.
+- **Provider-Aware Tier Multipliers**: Flexible and batch tier multipliers ($\tau_{p(m)}$) are applied per provider, so flex-capable models can overtake rigid competitors.
+- **Sub-Millisecond Native Execution**: Standalone Zig binary with zero external runtime dependencies.
+- **C & Python Interop**: Ships a Python control plane (`routerctl`) and truecolor terminal dashboard while exposing native Zig modules for embedding.
+
+## CLI & Control Plane
+
+```bash
+routerctl status --json                 # machine-readable proxy/daemon state
+routerctl doctor --json                 # preflight readiness & credential checks
+routerctl ensure --json                 # idempotent start/ready
+routerctl pick --select <ref> --json    # pin a model
+routerctl unpin --json                  # clear pin
+routerctl ledger --json                 # spend & budget state
 ```
 
 Point any OpenAI-compatible client at the local proxy:
@@ -30,35 +123,23 @@ Point any OpenAI-compatible client at the local proxy:
 ```bash
 export OPENAI_BASE_URL="http://127.0.0.1:4000/v1"
 export OPENAI_API_KEY="${LITELLM_MASTER_KEY}"   # see routerctl clients
-# model: "auto" (routerctl owns routing/pinning)
-```
-
-## Common commands
-
-```bash
-routerctl status --json                 # machine-readable state
-routerctl doctor --json                 # preflight/readiness checks
-routerctl ensure --json                 # idempotent start/ready
-routerctl pick --select <ref> --json    # pin a model
-routerctl unpin --json                  # clear pin
-routerctl ledger --json                 # spend/budget state
-```
-
-## Docs
-
-Full docs (design, performance, CLI, LiteLLM bridge, jobctl integration): https://cjs675.github.io/routerctl/
-
-Local docs:
-
-```bash
-uv run --with-requirements requirements-docs.txt mkdocs serve
 ```
 
 ## Development
 
 ```bash
-python3 -m py_compile routerctl py/routerctl/*.py
-python3 -m unittest discover -s tests -v
-zig build test
-zig build
+zig build                                # build router binary
+zig build test                           # run all 52 engine tests
+zig build docs                           # emit API docs to zig-out/doc
+python3 -m unittest discover -s tests -v # run control plane tests
 ```
+
+## Documentation
+
+Full documentation, including the routing LP derivation, benchmarks, and CLI contracts:
+- **Site**: [https://cjs675.github.io/routerctl/](https://cjs675.github.io/routerctl/)
+- **Local**: `uv run --with-requirements requirements-docs.txt mkdocs serve`
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
