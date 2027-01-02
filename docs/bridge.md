@@ -59,10 +59,19 @@ Two rules the bridge follows:
 ## Running it
 
 ```bash
-uv pip install "litellm[proxy]"     # or pip install "litellm[proxy]"
-cp litellm/.env.example .env        # fill in keys
-routerctl                           # or: ./litellm/run.sh
+# For a prebuilt CLI install, from its app directory:
+uv venv .venv --python 3.12
+uv pip install --python .venv/bin/python "litellm[proxy]"
+routerctl doctor
+routerctl
 ```
+
+The prebuilt CLI/engine does not require Zig. The source checkout's
+`./litellm/run.sh` builds the Zig engine and therefore does require Zig; use that
+script for development rather than for a prebuilt install. Copy
+`litellm/.env.example` to `.env` and fill in the provider credentials if you
+manage the environment file yourself; `routerctl setup` can configure provider
+credentials interactively.
 
 Then point any OpenAI-compatible client at `http://127.0.0.1:4000` with
 `Authorization: Bearer $LITELLM_MASTER_KEY`. Because the hook rewrites the model
@@ -117,6 +126,10 @@ Only providers in your [profile](cli.md#which-providers-do-you-have) are ever
 routed to, so the hook cannot pick one you don't have. Providers marked *manual*
 (Azure, Copilot) take their model name from your entry in `catalog/manual.json`
 rather than from a generated catalog.
+
+`routerctl models --available` currently verifies live account access for
+OpenRouter and Bedrock only. Other selected providers are labeled unsupported;
+catalog membership alone does not mean a credential can use that model.
 
 !!! warning "What the Bedrock credits do *not* cover"
     Claude **and** OpenAI GPT-5.x/6.x are billed through AWS Marketplace, so they

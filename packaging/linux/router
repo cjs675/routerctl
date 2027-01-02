@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/lib/routerctl/launcher.sh /usr/lib/routerctl router "$@"

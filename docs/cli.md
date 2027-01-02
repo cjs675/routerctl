@@ -7,9 +7,8 @@ Two entry points: `router` (the engine) and `routerctl` (the control plane).
 The one command you need.
 
 ```bash
-./routerctl install             # one-time: put `routerctl` and `router` on PATH
-                                # (both then work from any directory)
-routerctl upgrade               # git fetch + fast-forward + rebuild
+./routerctl install             # source checkout: put routerctl and router on PATH
+routerctl upgrade               # git checkout only: fetch + fast-forward + rebuild
 routerctl upgrade --check       # report whether updates are available
 routerctl                       # build + refresh + start proxy + dashboard + shell
 routerctl tui                   # fullscreen interactive dashboard (alias: ui, board)
@@ -19,7 +18,6 @@ routerctl models                # list models for your profile (alias: pick --li
 routerctl models --available    # query models accessible to selected provider connections
 routerctl models --available --refresh --json  # bypass the inventory cache
 routerctl clients               # point opencode / codex / etc at the proxy
-routerctl unpin                 # drop a pinned model, back to automatic routing
 routerctl doctor                # check the environment
 routerctl status [--json]        # proxy / daemon / litellm state
 routerctl ledger [--json]       # budgets as a table, with usage meters
@@ -31,6 +29,55 @@ routerctl chat                  # shell only (assume the proxy is up)
 routerctl head | pool | rebalance            # passthrough to router
 routerctl backtest | queue | profile | session   # ... and the rest of the engine
 ```
+
+### Installation
+
+The CLI and embeddable Zig library are separate. A prebuilt CLI/engine install
+does not require Zig; Zig is needed only for source builds and `zig fetch` library
+consumption.
+
+On macOS or Linux, the no-Zig installer is:
+
+```bash
+curl -fsSL https://github.com/cjs675/routerctl/releases/latest/download/install.sh | sh
+```
+
+It verifies the release archive checksum, installs under
+`~/.local/share/routerctl`, and adds launchers under `~/.local/bin`. It supports
+macOS Intel/Apple Silicon and Linux x86_64/ARM64. Homebrew can install the
+release formula with:
+
+```bash
+brew install --formula https://github.com/cjs675/routerctl/releases/latest/download/routerctl.rb
+```
+
+For Homebrew and Linux package installs, run `routerctl --version` once before
+setting up LiteLLM; the launcher initializes the writable per-user app directory.
+
+Debian/Ubuntu releases include `amd64` and `arm64` `.deb` packages. Download the
+asset matching `dpkg --print-architecture`, then install it with
+`sudo apt install ./routerctl-linux-<architecture>.deb`. Arch users can download
+the release `PKGBUILD` and run `makepkg -si`. Fedora/RHEL and Alpine users can
+use the prebuilt tarball installer. These are release
+downloads, not indexed in the distributions' default repositories; signed
+central repositories and package-index submissions require separate maintainer
+setup.
+
+The router engine is bundled, but the LiteLLM proxy is installed separately in a
+Python virtual environment. Install [uv](https://docs.astral.sh/uv/getting-started/installation/)
+if needed; the Homebrew formula installs it as a dependency:
+
+```bash
+cd "${XDG_DATA_HOME:-$HOME/.local/share}/routerctl"
+uv venv .venv --python 3.12
+uv pip install --python .venv/bin/python "litellm[proxy]"
+routerctl doctor
+```
+
+Package-manager launchers keep writable profile, credential, and runtime state
+under the user's XDG data directory. Reinstall the latest Homebrew formula or
+Linux release package to update a package-manager install; rerunning the curl
+installer updates a curl installation.
 
 ### Live available-model inventory
 
@@ -51,6 +98,10 @@ catalog` column distinguishes account-accessible models that still need routing
 metadata (capability and policy price) before the automatic router or picker can
 use them.
 
+The Providers dashboard also shows a live OpenRouter credit/key balance when that
+provider is selected and its credential is configured. The balance snapshot is
+cached for 60 seconds; other providers do not yet have live balance adapters.
+
 Flags: `--build` (force a rebuild), `--refresh` (force a catalog refresh),
 `--keep-alive` (leave the proxy running on exit), `--no-repl` (start everything,
 show the board, return).
@@ -64,7 +115,7 @@ Global flags, before the command:
 
 ### Upgrading
 
-`routerctl upgrade` keeps a git checkout fresh:
+`routerctl upgrade` updates Git-checkout installs only:
 
 1. `git fetch --prune` on the upstream remote.
 2. Compare `HEAD` with the upstream branch. If nothing is behind, it says so
@@ -81,6 +132,10 @@ Global flags, before the command:
 `routerctl upgrade --check` stops after the fetch and tells you how many updates
 are waiting without changing anything. By hand, the equivalent is
 `git -C <repo> pull --ff-only`, then `routerctl --build`.
+
+For prebuilt installs, reinstall the latest Homebrew formula or Linux package,
+or rerun the curl installer. Do not use `routerctl upgrade` on a package-managed
+or curl-installed copy.
 
 ### Updating the Zig package
 
@@ -152,7 +207,7 @@ When stdout is not a TTY (or you pass `--no-repl`), `routerctl` shows the
 pipe-safe **board** instead:
 
 ```
-  [routerctl] spend-aware, expiry-first model router  0.1
+  [routerctl] spend-aware, expiry-first model router  0.2.0
 
 State --------------------------------------------------------------------------
   proxy         up
@@ -309,7 +364,8 @@ routerctl status --json                # proxy/daemon/litellm/pin/profile/provid
 routerctl clients --json               # endpoint/model/pin + master-key presence (no secret)
 routerctl clients --env --json         # write .env and report the same payload
 routerctl ledger --json                # bucket spend, shadow prices, cache, window
-routerctl models --json                # models for the selected profile (ready/pinned)
+routerctl models --json                # curated models for the selected profile
+routerctl models --available --json    # account-accessible models (OpenRouter/Bedrock)
 routerctl pick --list --json           # same as models --json
 routerctl pick --select <ref> --json   # pin a model, return selection/pin/endpoint
 routerctl pick --auto --json           # clear pin, return auto-routing state

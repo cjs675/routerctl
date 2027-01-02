@@ -1,12 +1,24 @@
 # Changelog
 
-Notable changes, newest first. This project has no version numbers yet, so
-changes are grouped by milestone rather than by release. The final section,
-"Picking this up", is the state-of-the-world summary.
+Notable changes, newest first. Tagged releases use semantic versioning. The final
+section, "Picking this up", is retained as a historical development handoff.
 
 ---
 
-## [Unreleased]
+## [0.2.0] - 2027-01-02
+
+### Added
+
+- **Prebuilt CLI releases.** macOS Intel/Apple Silicon and Linux x86_64/ARM64
+  archives bundle the Zig engine; the curl installer, Homebrew formula,
+  Debian/Ubuntu packages, and Arch `PKGBUILD` install without a user-installed
+  Zig toolchain. LiteLLM remains a separately installed Python dependency.
+- **Account-scoped model inventory.** `routerctl models --available` queries
+  OpenRouter and Bedrock access for the selected credentials, shows price
+  provenance and routing-catalog coverage, and reports unsupported providers
+  instead of treating catalog membership as account access.
+- **OpenRouter credit polling.** Selected-provider views can show the live
+  OpenRouter credit balance with cached polling.
 
 ### Fixed
 

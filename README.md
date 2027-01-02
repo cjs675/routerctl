@@ -11,7 +11,7 @@ Spend-aware, expiry-first model routing engine and proxy control plane for LLM c
 ## Table of Contents
 
 1. [Installation](#installation)
-2. [Quick Start (Zig Package)](#quick-start-zig-package)
+2. [Zig Library Quick Start](#zig-library-quick-start)
 3. [Updating](#updating)
 4. [Key Features & Design Notes](#key-features--design-notes)
 5. [CLI & Control Plane](#cli--control-plane)
@@ -21,66 +21,110 @@ Spend-aware, expiry-first model routing engine and proxy control plane for LLM c
 
 ## Installation
 
-### Add to `build.zig.zon`
+### Install the CLI (prebuilt, no Zig required)
 
-Add the package directly with `zig fetch`:
+On macOS or Linux, install the prebuilt engine and CLI:
 
 ```bash
-zig fetch --save git+https://github.com/cjs675/routerctl#v0.1.0
+curl -fsSL https://github.com/cjs675/routerctl/releases/latest/download/install.sh | sh
 ```
 
-Or add it manually to `build.zig.zon`:
+This supports macOS Intel/Apple Silicon and Linux x86_64/ARM64. It installs the
+app under `~/.local/share/routerctl` and adds `routerctl` and `router` launchers
+under `~/.local/bin`. It requires Python 3.11+, `curl`, and `tar`; users do **not**
+need Zig. To inspect the installer before running it, download
+[install.sh](https://github.com/cjs675/routerctl/releases/latest/download/install.sh)
+and run it locally.
 
-```zig
-.{
-    .name = .my_app,
-    .version = "0.1.0",
-    .dependencies = .{
-        .router = .{
-            .url = "git+https://github.com/cjs675/routerctl#v0.1.0",
-            .hash = "...", // populated automatically by zig build
-        },
-    },
-    .paths = .{ "" },
-}
+The router engine is bundled. The LiteLLM proxy is a separate Python dependency:
+
+```bash
+cd "${XDG_DATA_HOME:-$HOME/.local/share}/routerctl"
 ```
 
-### Import into `build.zig`
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) if needed
+(Homebrew installs it automatically), then set up the proxy:
 
-Wire the module into your compilation target:
+```bash
+uv venv .venv --python 3.12
+uv pip install --python .venv/bin/python "litellm[proxy]"
+```
+
+Then run `routerctl doctor` to check the installation and configure provider
+credentials with `routerctl setup`.
+
+### Install with a package manager
+
+Homebrew can install the formula attached to each GitHub release:
+
+```bash
+brew install --formula https://github.com/cjs675/routerctl/releases/latest/download/routerctl.rb
+```
+
+For Homebrew and Linux package installs, run `routerctl --version` once to
+initialize the writable per-user app directory before configuring LiteLLM.
+
+Debian/Ubuntu releases include architecture-specific `.deb` files. Select the
+matching asset using the architecture reported by `dpkg`:
+
+```bash
+arch="$(dpkg --print-architecture)"
+curl -LO "https://github.com/cjs675/routerctl/releases/latest/download/routerctl-linux-${arch}.deb"
+sudo apt install "./routerctl-linux-${arch}.deb"
+```
+
+Arch users can build/install the release package with its generated recipe:
+
+```bash
+curl -LO https://github.com/cjs675/routerctl/releases/latest/download/PKGBUILD
+makepkg -si
+```
+
+ARM64 `.deb` and Arch packages are also supported. Fedora/RHEL and Alpine users
+can use the prebuilt tarball installer. These packages are release downloads,
+not indexed in each distribution's default repository; signed repositories and
+central package-index submissions require separate maintainer/repository setup.
+
+### Zig library
+
+The CLI and embeddable library are separate install paths. Only consumers who
+embed the Zig module need Zig and `zig fetch`.
+
+Add the package to `build.zig.zon`:
+
+```bash
+zig fetch --save git+https://github.com/cjs675/routerctl#v0.2.0
+```
+
+Then import it in `build.zig`:
 
 ```zig
-const router_dep = b.dependency("router", .{
-    .target = target,
-    .optimize = optimize,
-});
-
+const router_dep = b.dependency("router", .{ .target = target, .optimize = optimize });
 exe.root_module.addImport("router", router_dep.module("router"));
-```
-
-### Install CLI & Proxy
-
-```bash
-uv pip install "litellm[proxy]"     # transport proxy
-./routerctl install                 # install CLI wrapper on PATH
-routerctl                           # start proxy + fullscreen dashboard
 ```
 
 ## Updating
 
-### CLI and proxy
+Use the install method you chose:
 
-If you installed the CLI from a Git checkout, check for updates and fast-forward
-with:
+- Homebrew: rerun `brew reinstall --formula https://github.com/cjs675/routerctl/releases/latest/download/routerctl.rb`.
+- Debian packages: install the new `.deb`; Arch: download the latest `PKGBUILD`
+  and run `makepkg -si`. Other Linux users can rerun the curl installer.
+- The curl installer: run the same install command again; it updates the bundled
+  files while preserving local provider configuration and runtime data.
+- Git checkout: `routerctl upgrade --check`, then `routerctl upgrade`.
+- Zig library: update the tag and hash as shown below.
+
+### Git checkout updates
+
+`routerctl upgrade` applies only to a Git checkout. It fast-forwards only a clean
+checkout and stops rather than overwriting local changes or merging diverged
+history.
 
 ```bash
 routerctl upgrade --check
 routerctl upgrade
 ```
-
-Upgrade only fast-forwards a clean checkout; it will stop rather than overwrite
-local changes or merge diverged history. If you manage the checkout yourself,
-run `git -C <repo> pull --ff-only`, then rebuild with `routerctl --build`.
 
 ### Zig package
 
@@ -96,7 +140,7 @@ Replace `v0.2.0` with the desired release. `zig fetch --save` updates the URL an
 hash in `build.zig.zon`; the existing module import in `build.zig` does not need
 to change. Prefer a version tag so builds stay reproducible.
 
-## Quick Start (Zig Package)
+## Zig Library Quick Start
 
 Import `router` directly in your application code:
 

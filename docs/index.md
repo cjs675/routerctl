@@ -18,19 +18,17 @@ routerctl          # build + start the proxy + fullscreen dashboard, all in one
 Every "budget" here is a different kind of money, and it changes what "cheapest"
 means:
 
-| provider | kind | amount | expires | $\lambda$ |
-|---|---|---:|---|---|
-| OpenRouter `:free` | rate-limited quota | -- | daily reset | ~0 |
-| Alibaba (Qwen) | prepaid credit | \$90 | **90 days** | 0 if we'd waste it |
-| Copilot Pro | subscription | -- | monthly | ~0 |
-| Bedrock native | prepaid credit | \$100 | 2027-07-01 | 0 if we'd waste it |
-| GCP -> Vertex | prepaid credit | ~\$80 | ? | 0 if we'd waste it |
-| Azure (students) | prepaid credit | \$100 | ? | 0 if we'd waste it |
-| OpenRouter cash | **real money** | ~\$4 | never | 1 |
+| funding source | expiry/limit | how routing values it |
+|---|---|---|
+| Free or rate-limited quota | provider-defined reset | utilization-based |
+| Trial or prepaid credit | provider-defined expiry | may be near-free while it would otherwise expire unused |
+| Subscription | provider-defined billing cycle/limits | utilization-based |
+| Cash | no expiry | real spend |
 
-A naive `min($/token)` sorter burns your cash and lets expiring credits rot. The
-$\lambda$ column is the **shadow price** of each bucket -- its marginal value to
-you -- and it is computed, not guessed. See [Design](design.md) for the derivation.
+A naive `min($/token)` sorter burns cash while expiring credits go unused. The
+shadow price $\lambda$ of each bucket is computed from its remaining budget and
+observed demand; actual balances and expiry dates depend on each user's account.
+See [Design](design.md) for the derivation.
 
 ## Deferrable work: flex and batch
 
@@ -68,7 +66,7 @@ python3 tools/queue_run.py --dry-run   # then drain it
                               v
               +-----------------------------------+
               |  LiteLLM proxy   (:4000)          |   transport: auth, SSE,
-              |  pre-call hook --------------+    |   retries, 66 deployments
+              |  pre-call hook --------------+    |   retries, catalog deployments
               |  success hook -----------+   |    |
               +--------------------------+---+----+
                                          |   |  `router pick --json`
@@ -89,63 +87,73 @@ python3 tools/queue_run.py --dry-run   # then drain it
 
 ## Get started
 
-Three commands. That is the whole thing.
+Install the prebuilt CLI and engine on macOS or Linux; Zig is not required:
 
 ```bash
-uv pip install "litellm[proxy]"     # 1. the transport that talks to providers
-./routerctl install                 # 2. put `routerctl` on your PATH (once)
-routerctl                           # 3. go
+curl -fsSL https://github.com/cjs675/routerctl/releases/latest/download/install.sh | sh
 ```
 
-Then just talk to it:
+The proxy uses LiteLLM, installed in the app's Python virtual environment:
 
+```bash
+cd "${XDG_DATA_HOME:-$HOME/.local/share}/routerctl"
 ```
-you> write me a haiku about caching
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) if needed
+(Homebrew installs it automatically), then:
+
+```bash
+uv venv .venv --python 3.12
+uv pip install --python .venv/bin/python "litellm[proxy]"
+routerctl doctor
 ```
 
-`routerctl` builds the engine, works out the cheapest model that can do the job,
-starts the proxy in the background and opens the fullscreen dashboard. Press `s`
-for the chat shell, or choose **shell** from the command palette. Type `/help` for the
-other commands, `/quit` to leave.
+Then run `routerctl setup` to select providers and configure their credentials.
+The CLI starts the proxy and opens the dashboard; press `s` for the chat shell,
+or choose **shell** from the command palette. Type `/help` for commands and
+`/quit` to leave. Homebrew and Linux package-manager assets are listed in the
+[installation guide](cli.md#installation).
 
-**Do I need an API key?** Yes, one. The first run asks which providers you have,
-then asks for the key and saves it. Pick whichever one you have.
+**Do I need an API key?** Configure credentials for at least one selected
+provider. Most use API keys; Bedrock can use the AWS CLI credential chain.
 
 **Something not working?** Run `routerctl doctor`. It checks everything in order
 and tells you the one thing that is missing.
 
-**What does it cost?** Nothing until you send a message. `routerctl ledger` shows
-what has been spent and when each credit expires. `routerctl down` stops
-everything.
+**What does it cost?** routerctl is open-source; provider usage is billed by the
+provider. `routerctl ledger` shows recorded spend and configured budget data.
+`routerctl down` stops the proxy and routing daemon.
 
 ## Quickstart
 
 ```bash
-# 1. prerequisites
-git clone https://github.com/cjs675/routerctl && cd routerctl
-zig --version                       # 0.17+
-uv pip install "litellm[proxy]"     # or: pip install "litellm[proxy]"
+# 1. install the prebuilt CLI and engine (no Zig toolchain)
+curl -fsSL https://github.com/cjs675/routerctl/releases/latest/download/install.sh | sh
 
-# 2. one-time: put it on PATH
-./routerctl install
+# 2. install the proxy dependency
+cd "${XDG_DATA_HOME:-$HOME/.local/share}/routerctl"
+uv venv .venv --python 3.12
+uv pip install --python .venv/bin/python "litellm[proxy]"
 
-# 3. go - from anywhere
-routerctl                           # build + proxy + fullscreen dashboard
+# 3. configure credentials/providers and start
+routerctl setup
+routerctl
 ```
 
-No key yet? First run asks which providers you have, then opens the picker.
+For Zig library consumers or source development, see the [README installation
+section](https://github.com/cjs675/routerctl#zig-library).
 
-You land in the fullscreen dashboard (or the pipe-safe board when stdout is not a
-TTY):
+The dashboard's provider/model counts, balances, and selected model are dynamic
+per profile and credentials. A schematic layout:
 
 ```
 +--------------------------------------------------------------------------+
 | routerctl   ~~~ live 3D Braille ribbon ~~~                proxy up       |
-|  1 Providers 6   2 Models 66   3 Budgets 8   4 Queue 10    theme Atelier   |
+|  1 Providers N   2 Models N   3 Budgets N   4 Queue N      theme Atelier   |
 +-----------------------------------------+--------------------------------+
-| > alibaba                    5 models   | Provider  alibaba              |
-|   funding   $90 credit - 2027-04-01     | credentials  needs key         |
-|   flex      no                          | models       5 in catalog      |
+| > provider                    N models  | Provider  selected provider    |
+|   funding   account-specific           | credentials  configured        |
+|   flex      provider-specific          | models       routing catalog    |
 +-----------------------------------------+--------------------------------+
 | jk move   Space toggle   / find   ^P commands   t theme   q quit        |
 +--------------------------------------------------------------------------+
@@ -155,7 +163,7 @@ Press `s` for the chat shell, or choose **shell** from the command palette
 (`Ctrl+P` or `:`). The shell greets you with the current head model and budget:
 
 ```
-  routerctl  head: bedrock/openai.gpt-6.1-terra  bucket: bedrock_credit  lambda: 0
+  routerctl  head: <selected model>  bucket: <funding bucket>  lambda: <value>
   type /help for commands, /quit to exit
 
 router> refactor the caching layer
@@ -166,7 +174,7 @@ recomputes the shadow prices, `/head` shows the leader.
 
 ## The interface
 
-`routerctl` ships a zero-dependency truecolor terminal UI modelled on
+`routerctl` ships a built-in truecolor terminal UI modelled on
 [jobctl](https://docs.jobctl.systems): a gradient half-block wordmark, a live 3D
 twisted ribbon shader projected onto Braille dots, rounded split panes, a live
 inspector and a command palette. It is terminal-native -- instant startup,
@@ -190,9 +198,10 @@ SSH-safe, no WebGL or browser runtime.
 
 See the [CLI reference](cli.md#the-fullscreen-dashboard) for every keybinding.
 
-Stay current with `routerctl upgrade`: it fetches `origin`, fast-forwards
-safely, rebuilds when the engine changed, and warns if a running proxy needs a
-restart. `routerctl upgrade --check` just reports what is waiting.
+Update through the same channel you used to install: reinstall the latest
+Homebrew formula or Linux package, or rerun the curl installer. `routerctl
+upgrade` is for Git-checkout installs; it fetches and fast-forwards safely,
+rebuilds when the engine changed, and warns if a running proxy needs a restart.
 
 Point your editor at it with `routerctl clients`.
 

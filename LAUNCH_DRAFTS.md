@@ -1,6 +1,8 @@
-# Launch & Indexing Drafts: router (routerctl)
+# Historical Launch & Indexing Drafts: router (routerctl)
 
-Launch materials and registry indexing metadata prepared for `router` (repo: `https://github.com/cjs675/routerctl`).
+Archived launch copy for the initial `v0.1.0` release. It is not current
+installation guidance; use the [README](README.md) and
+[CLI installation guide](docs/cli.md#installation) for supported install paths.
 
 ---
 

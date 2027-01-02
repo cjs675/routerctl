@@ -137,7 +137,8 @@ iterations. Results are cached in `data/lambdas.json` (TTL 24 h); `pick` prefers
 fresh dual value and falls back to the heuristic when there is none.
 
 !!! note "Worked example"
-    Drain the Alibaba trial credit and re-run `router rebalance`:
+    Illustrative ledger values (not a live provider balance). Drain a sample
+    credit bucket and re-run `router rebalance`:
 
     ```
     bucket               lambda     usage_usd   remaining  binding

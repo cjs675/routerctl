@@ -51,6 +51,8 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+VERSION_FILE = ROOT / "VERSION"
+VERSION = VERSION_FILE.read_text(encoding="utf-8").strip() if VERSION_FILE.is_file() else "dev"
 LITELLM_DIR = ROOT / "litellm"
 RUN_DIR = ROOT / ".run"
 PIDFILE = RUN_DIR / "litellm.pid"
@@ -2578,7 +2580,7 @@ def main() -> int:
         os.execv(str(ROUTER_BIN), [str(ROUTER_BIN), *argv])
 
     if argv and argv[0] in ("-v", "--version"):
-        say("routerctl 0.1")
+        say(f"routerctl {VERSION}")
         return 0
     if argv and argv[0] in ("-h", "--help"):
         say(__doc__)

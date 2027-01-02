@@ -9,6 +9,7 @@ zig-out/
 data/
 .run/
 site/
+dist/
 *.log
 
 # Regenerable fetch cache (~1MB, rebuilt by tools/build_catalog.py)

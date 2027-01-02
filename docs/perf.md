@@ -2,6 +2,9 @@
 
 Where the real costs are, measured rather than guessed. Re-run any time:
 
+The routing-cost examples below use the committed synthetic reference trace;
+hot-path timings are machine-specific measurements, not live account data.
+
 ```bash
 zig build -Doptimize=ReleaseSafe
 python3 bench/hotpath.py
@@ -347,9 +350,10 @@ described in [CLI](cli.md) (supply without a quality signal).
 ## Suggested order
 
 ```
-1. ~~append-only ledger~~   (done: 64/64 concurrent, flat writes)
-2. ~~daemon bridge~~         (done: 0.146ms vs 2.603ms, 17.8x)
-3. cache-aware routing       (biggest real-money saving)
-4. backtest harness          (makes 3 measurable)
-5. flex/batch scheduler      (done: -50.0% routed, queue holds and drains it)
+1. ~~append-only ledger~~      (done: 64/64 concurrent, flat writes)
+2. ~~daemon bridge~~           (done: 0.146ms vs 2.603ms, 17.8x)
+3. ~~cache-aware routing~~     (done; cache-aware session policy)
+4. ~~backtest harness~~        (done; compares policy costs)
+5. ~~flex/batch scheduler~~    (done; queue holds and drains deferred work)
+6. capability evaluation       (open; replace curated capability scores)
 ```
