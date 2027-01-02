@@ -55,10 +55,12 @@ command palette.
 routerctl tui                   # fullscreen dashboard: providers, models, budgets, queue
 routerctl setup                 # provider multi-select with live ribbon & inspector
 routerctl pick                  # provider -> model picker with capability & cache inspector
+routerctl models                # list models for your profile (alias: pick --list)
 routerctl clients               # point your own tool at the proxy
 routerctl theme                 # list themes
 routerctl theme "maison"        # set one; it persists
 routerctl ledger                # budgets as a table, with usage meters
+routerctl status --json         # machine-readable state for scripts/integrations
 ```
 
 Six themes ship: Atelier (default), Gallery and Botanica in dark, Maison and
