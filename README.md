@@ -61,6 +61,8 @@ routerctl theme                 # list themes
 routerctl theme "maison"        # set one; it persists
 routerctl ledger                # budgets as a table, with usage meters
 routerctl status --json         # machine-readable state for scripts/integrations
+routerctl clients --json        # connection details for scripts/integrations
+routerctl pick --select <ref> --json  # pin a model non-interactively
 ```
 
 Six themes ship: Atelier (default), Gallery and Botanica in dark, Maison and
