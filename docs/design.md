@@ -1,6 +1,6 @@
-# Math Models & Design
+# Design
 
-This is the mathematical formulation and specification behind the engine. Everything here lives in
+This is the spec behind the engine. Everything here lives in
 `src/policy.zig` as pure functions, so it is testable without a network.
 
 ## 1. Classification -> capability bars

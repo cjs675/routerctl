@@ -8,16 +8,22 @@ docs_dir: docs
 theme:
   name: material
   features:
-    - navigation.tabs
+    - navigation.sections
     - navigation.top
     - content.code.copy
+    - search.suggest
+    - toc.follow
   palette:
-    - scheme: default
-      primary: deep purple
-      accent: deep purple
-
-extra_css:
-  - stylesheets/extra.css
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
 
 markdown_extensions:
   - admonition
@@ -36,7 +42,7 @@ extra_javascript:
 
 nav:
   - Home: index.md
-  - Math Models: design.md
+  - Design: design.md
   - Performance: perf.md
   - LiteLLM bridge: bridge.md
   - CLI: cli.md
