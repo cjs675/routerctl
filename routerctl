@@ -45,6 +45,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -688,6 +689,8 @@ def _provider_item(p: str, cfg: dict, reg: dict, models: list[dict],
     is_sel = selected(p, prof)
     flex = bool(cfg.get("flex"))
     funding = funding_note(reg, p)
+    live = live_provider_balance(p, cfg) if is_sel and ready else None
+    live_text = live_balance_text(live)
 
     badges = []
     if pin.startswith(p + "/"):
@@ -700,12 +703,13 @@ def _provider_item(p: str, cfg: dict, reg: dict, models: list[dict],
         badges.append("off")
 
     status = "ok" if ready else ("muted" if not is_sel else "warning")
-    sub = f"{funding}  |  {hint}"
+    sub = f"{funding}  |  {live_text}  |  {hint}"
     right = f"{len(ms)} models"
 
     insp: list[tuple[str, str, str]] = [
         ("provider", p, "accent"),
         ("funding", funding, "fg"),
+        ("live balance", live_text, "ok" if live and live.get("remaining_usd") is not None else "muted"),
         ("credentials", hint, "ok" if ready else "warning"),
         ("flex / batch", "yes (~50% off)" if flex else "no", "ok" if flex else "muted"),
         ("models", f"{len(ms)} in catalog", "info"),
@@ -1046,6 +1050,102 @@ def provider_ready(cfg: dict) -> bool:
         return aws_ok()
     env = cfg.get("api_key_env")
     return bool(env and os.environ.get(env))
+
+
+def live_provider_balance(provider: str, cfg: dict) -> dict | None:
+    """Fetch a small live balance snapshot for providers that expose an API.
+
+    Results are cached for 60 seconds. Cache data contains no credentials.
+    OpenRouter exposes both credit and key usage; credit is preferred.
+    """
+    cache = ROOT / "data" / "provider_balances.json"
+    now = int(time.time())
+    cached: dict = {}
+    try:
+        cached = json.loads(cache.read_text())
+    except Exception:
+        pass
+    entry = cached.get(provider)
+    if isinstance(entry, dict) and now - int(entry.get("fetched_at", 0)) < 60:
+        return entry
+
+    if provider == "openrouter":
+        key = os.environ.get(cfg.get("api_key_env") or "OPENROUTER_API_KEY")
+        if not key:
+            return None
+
+        def get(path: str) -> dict:
+            base = str(cfg.get("base_url") or "https://openrouter.ai/api/v1").rstrip("/")
+            req = urllib.request.Request(
+                base + path,
+                headers={
+                    "Authorization": f"Bearer {key}",
+                    "Accept": "application/json",
+                    "User-Agent": "routerctl/0.1",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=8) as r:
+                return json.loads(r.read().decode("utf-8"))
+
+        try:
+            body = get("/credits")
+            data = body.get("data") or body
+            total = data.get("total_credits")
+            usage = data.get("total_usage")
+            remaining = None
+            if isinstance(total, (int, float)) and isinstance(usage, (int, float)):
+                remaining = max(0.0, float(total) - float(usage))
+            snapshot = {
+                "provider": "openrouter",
+                "total_usd": float(total) if isinstance(total, (int, float)) else None,
+                "usage_usd": float(usage) if isinstance(usage, (int, float)) else None,
+                "remaining_usd": remaining,
+                "source": "live:openrouter",
+                "fetched_at": now,
+            }
+        except Exception:
+            try:
+                body = get("/key")
+                data = body.get("data") or body
+                limit = data.get("limit")
+                usage = data.get("usage")
+                remaining = data.get("limit_remaining")
+                if remaining is None and isinstance(limit, (int, float)) and isinstance(usage, (int, float)):
+                    remaining = max(0.0, float(limit) - float(usage))
+                snapshot = {
+                    "provider": "openrouter",
+                    "limit_usd": float(limit) if isinstance(limit, (int, float)) else None,
+                    "usage_usd": float(usage) if isinstance(usage, (int, float)) else None,
+                    "remaining_usd": float(remaining) if isinstance(remaining, (int, float)) else None,
+                    "source": "live:openrouter-key",
+                    "fetched_at": now,
+                }
+            except Exception:
+                snapshot = {
+                    "provider": "openrouter",
+                    "error": "balance unavailable",
+                    "source": "live:openrouter",
+                    "fetched_at": now,
+                }
+
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cached[provider] = snapshot
+        tmp = cache.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cached, indent=1) + "\n")
+        os.replace(tmp, cache)
+        return snapshot
+
+    return None
+
+
+def live_balance_text(balance: dict | None) -> str:
+    if not balance:
+        return "-"
+    if balance.get("remaining_usd") is not None:
+        return f"${balance['remaining_usd']:.2f} remaining"
+    if balance.get("error"):
+        return "live balance unavailable"
+    return "-"
 
 
 def provider_hint(cfg: dict) -> str:

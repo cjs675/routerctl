@@ -260,6 +260,47 @@ class DashboardClientsOverlayTests(unittest.TestCase):
         self.assertIn(info, frames)
 
 
+class LiveProviderBalanceTests(unittest.TestCase):
+    class _Response:
+        def __init__(self, payload):
+            self.payload = payload
+        def __enter__(self):
+            return self
+        def __exit__(self, *_):
+            return False
+        def read(self):
+            return json.dumps(self.payload).encode("utf-8")
+
+    def test_openrouter_credits_returns_remaining_without_secret(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = {"base_url": "https://openrouter.ai/api/v1", "api_key_env": "OPENROUTER_API_KEY"}
+            with mock.patch.object(rc, "ROOT", root), \
+                 mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-or-secret"}, clear=False), \
+                 mock.patch.object(rc.urllib.request, "urlopen",
+                                   return_value=self._Response({"data": {"total_credits": 10.0, "total_usage": 3.25}})):
+                result = rc.live_provider_balance("openrouter", cfg)
+            self.assertIsNotNone(result)
+            self.assertEqual(result["remaining_usd"], 6.75)
+            self.assertEqual(result["source"], "live:openrouter")
+            self.assertNotIn("sk-or-secret", json.dumps(result))
+
+    def test_openrouter_cache_hit_does_not_poll(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "data").mkdir()
+            (root / "data" / "provider_balances.json").write_text(json.dumps({
+                "openrouter": {"provider": "openrouter", "remaining_usd": 4.5,
+                               "source": "live:openrouter", "fetched_at": int(rc.time.time())}
+            }))
+            cfg = {"base_url": "https://openrouter.ai/api/v1", "api_key_env": "OPENROUTER_API_KEY"}
+            with mock.patch.object(rc, "ROOT", root), \
+                 mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-or-secret"}, clear=False), \
+                 mock.patch.object(rc.urllib.request, "urlopen", side_effect=AssertionError("should use cache")):
+                result = rc.live_provider_balance("openrouter", cfg)
+            self.assertEqual(result["remaining_usd"], 4.5)
+
+
 if __name__ == "__main__":
     unittest.main()
 

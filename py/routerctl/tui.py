@@ -1162,12 +1162,16 @@ def run_dashboard(
     clients_open = bool(initial_clients and clients_info is not None)
     depth = _color_depth()
     last = time.monotonic()
+    last_live_refresh = last
 
     with _AltScreen() as scr:
         keys = _KeyReader(scr.fd)
         last_size = (0, 0)
         while True:
             now = time.monotonic()
+            if now - last_live_refresh >= 60.0:
+                tabs, status_top, status_role = load_tabs()
+                last_live_refresh = now
             tab = tabs[active_tab]
             speed = 1.05 if tab.active_count > 0 else 0.55
             if not paused:
