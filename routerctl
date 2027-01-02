@@ -13,7 +13,7 @@ routerctl - one command to run the whole thing.
   routerctl pick           the model picker (provider -> model -> api key)
   routerctl models         list models for your profile  (alias: pick --list)
   routerctl clients        point opencode / codex / etc at the proxy
-  routerctl doctor         check the environment
+  routerctl doctor         check the environment (--json)
   routerctl status         is the proxy up?  (--json)
   routerctl ledger         budgets, spend and shadow prices, themed  (--json)
   routerctl theme          list themes, or set one (persisted)
@@ -1171,7 +1171,7 @@ def cmd_pick(args: list[str]) -> int:
                         "ready": ready,
                         "pinned": m["ref"] == pin,
                     })
-            say(json.dumps({"schema_version": 1, "profile": prof, "pin": pin, "models": items}, indent=2))
+            say(json.dumps({"schema_version": 1, "ok": True, "profile": prof, "pin": pin, "models": items}, indent=2))
             return 0
         for p in order:
             if not selected(p, prof):
@@ -1368,6 +1368,7 @@ def _clients_payload() -> dict:
     key = master_key()
     return {
         "schema_version": 1,
+        "ok": True,
         "endpoint": url,
         "base_url": url,
         "model": "auto",
@@ -1793,25 +1794,68 @@ def cmd_status(argv: list[str] | None = None) -> int:
     return 0
 
 
-def cmd_doctor() -> int:
+def _doctor_checks() -> list[dict]:
     load_env()
-    rows: list[tuple[str, bool, str, bool]] = []  # name, ok, detail, required
+    rows: list[dict] = []
+    def add(name: str, ok: bool, detail: str, required: bool) -> None:
+        rows.append({"name": name, "ok": ok, "detail": detail, "required": required})
+
     zig = shutil.which("zig")
-    rows.append(("zig 0.17+", bool(zig), zig or "not found", True))
-    rows.append(("router binary", ROUTER_BIN.exists(), str(ROUTER_BIN), True))
+    add("zig 0.17+", bool(zig), zig or "not found", True)
+    add("router binary", ROUTER_BIN.exists(), str(ROUTER_BIN), True)
     models = ROOT / "catalog" / "models.json"
-    rows.append(("catalog/models.json", models.exists(), str(models), True))
+    add("catalog/models.json", models.exists(), str(models), True)
     cfg = LITELLM_DIR / "config.yaml"
-    rows.append(("litellm config", cfg.exists(), str(cfg), True))
+    add("litellm config", cfg.exists(), str(cfg), True)
     lit = litellm_bin()
-    rows.append(("litellm installed", bool(lit), lit or "pip install 'litellm[proxy]'", True))
+    add("litellm installed", bool(lit), lit or "pip install 'litellm[proxy]'", True)
     envf = ROOT / ".env"
-    rows.append((".env", envf.exists(), str(envf) + ("" if envf.exists() else "  (cp litellm/.env.example .env)"), True))
+    add(".env", envf.exists(), str(envf) + ("" if envf.exists() else "  (cp litellm/.env.example .env)"), True)
     for key in ("OPENROUTER_API_KEY", "DASHSCOPE_API_KEY", "VERTEX_PROJECT", "AWS_REGION"):
         set_ = bool(os.environ.get(key))
-        rows.append((key, set_, "set" if set_ else "unset", False))
+        add(key, set_, "set" if set_ else "unset", False)
     up = bool(proxy_pid()) or healthy()
-    rows.append(("proxy", up, "up" if up else "down", True))
+    add("proxy", up, "up" if up else "down", True)
+
+    # Provider credential readiness (no secret values).
+    try:
+        _, reg = load_catalog()
+        prof = read_profile()
+        for name, cfgp in provider_cfgs(reg).items():
+            if not selected(name, prof):
+                continue
+            ready = provider_ready(cfgp)
+            env_name = cfgp.get("api_key_env")
+            if cfgp.get("local"):
+                detail = "local"
+            elif env_name:
+                detail = f"{env_name} {'set' if ready else 'missing'}"
+            elif cfgp.get("manual"):
+                detail = "manual config"
+            else:
+                detail = "ready" if ready else "missing credentials"
+            add(f"credential:{name}", ready, detail, False)
+    except Exception:
+        pass
+    return rows
+
+
+def cmd_doctor(argv: list[str] | None = None) -> int:
+    argv = argv or []
+    checks = _doctor_checks()
+    blocking = [c for c in checks if c["required"] and not c["ok"]]
+    if "--json" in argv:
+        reasons = ["blocking_checks"] if blocking else []
+        payload = {
+            "schema_version": 1,
+            "ok": len(blocking) == 0,
+            "ready": len(blocking) == 0,
+            "blocking": len(blocking),
+            "reasons": reasons,
+            "checks": checks,
+        }
+        say(json.dumps(payload, indent=2))
+        return 0 if len(blocking) == 0 else 1
 
     say("")
     for line in CHROME.header("doctor", "what is missing, in order"):
@@ -1819,22 +1863,19 @@ def cmd_doctor() -> int:
     say("")
 
     out_rows = []
-    blocking = 0
-    for name, ok, detail, required in rows:
-        level = "ok" if ok else ("error" if required else "todo")
-        if not ok and required:
-            blocking += 1
-        out_rows.append([R.mark(level), name, R.muted(detail)])
+    for c in checks:
+        level = "ok" if c["ok"] else ("error" if c["required"] else "todo")
+        out_rows.append([R.mark(level), c["name"], R.muted(c["detail"])])
     for line in R.table(["", "check", "detail"], out_rows, aligns=["l", "l", "l"]):
         say(line)
 
     say("")
     if blocking:
-        say(R.kv("next", R.warn_text(f"{blocking} blocking item(s) above")))
+        say(R.kv("next", R.warn_text(f"{len(blocking)} blocking item(s) above")))
     else:
         say(R.kv("next", R.good("everything required is present")))
     say("")
-    return 0 if blocking == 0 else 1
+    return 0 if len(blocking) == 0 else 1
 
 
 # -------------------------------------------------------------------------- main
@@ -2098,7 +2139,7 @@ def main() -> int:
         say(__doc__)
         return 0
     if argv and argv[0] == "doctor":
-        return cmd_doctor()
+        return cmd_doctor(argv[1:])
     if argv and argv[0] == "ledger":
         return cmd_ledger(argv[1:])
     if argv and argv[0] == "models":
@@ -2128,7 +2169,24 @@ def main() -> int:
     ap.add_argument("--refresh", action="store_true", help="force a catalog refresh")
     ap.add_argument("--keep-alive", action="store_true", help="leave the proxy running on exit")
     ap.add_argument("--no-repl", action="store_true", help="start the proxy and return")
-    ns = ap.parse_args(argv)
+    known_flags = {"--build", "--refresh", "--keep-alive", "--no-repl", "--json"}
+    unknown = [a for a in argv if not a.startswith("-") or (a.startswith("-") and a not in known_flags and not a.startswith("--color") and not a.startswith("--theme"))]
+    # Positional unknown command (not a flag) -> JSON-friendly error.
+    positional = [a for a in argv if a and not a.startswith("-")]
+    if positional:
+        cmd = positional[0]
+        if "--json" in argv:
+            say(json.dumps({"schema_version": 1, "ok": False, "error": {"code": "unknown_command", "message": f"unknown command: {cmd}"}, "command": cmd}, indent=2))
+            return 2
+        say(f"unknown command: {cmd}")
+        return 2
+    try:
+        ns = ap.parse_args(argv)
+    except SystemExit as e:
+        if "--json" in argv:
+            say(json.dumps({"schema_version": 1, "ok": False, "error": {"code": "usage_error", "message": "invalid arguments"}}, indent=2))
+            return int(e.code) if isinstance(e.code, int) else 2
+        raise
 
     ensure_build(force=ns.build)
     ensure_catalog(force=ns.refresh)
