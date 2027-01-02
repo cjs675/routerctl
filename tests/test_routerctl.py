@@ -8,6 +8,7 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import json
 import os
 import stat
 import sys
@@ -261,3 +262,114 @@ class DashboardClientsOverlayTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JsonOutputTests(unittest.TestCase):
+    def test_status_json_reports_state(self):
+        out = io.StringIO()
+        reg = {"providers": {
+            "openrouter": {"enabled": True, "api_key_env": "OPENROUTER_API_KEY"},
+            "bedrock": {"enabled": True, "auth": "aws-iam"},
+        }}
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "proxy_pid", lambda: 123), \
+             mock.patch.object(rc, "routerd_pid", lambda: 456), \
+             mock.patch.object(rc, "healthy", lambda: True), \
+             mock.patch.object(rc, "load_catalog", lambda: ([], reg)), \
+             mock.patch.object(rc, "aws_ok", lambda: True), \
+             mock.patch.object(rc, "read_pin", lambda: "bedrock/test-model"), \
+             mock.patch.object(rc, "read_profile", lambda: ["bedrock"]), \
+             mock.patch.object(rc, "host_port", lambda: ("127.0.0.1", 4000)), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_status(["--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["proxy"], "up")
+        self.assertEqual(data["daemon"], "up")
+        self.assertEqual(data["litellm"], "up")
+        self.assertEqual(data["pin"], "bedrock/test-model")
+        self.assertEqual(data["endpoint"], "http://127.0.0.1:4000/v1")
+        self.assertEqual(data["profile"], ["bedrock"])
+        names = [p["name"] for p in data["providers"]]
+        self.assertIn("bedrock", names)
+        bedrock = next(p for p in data["providers"] if p["name"] == "bedrock")
+        self.assertTrue(bedrock["ready"])
+        self.assertTrue(bedrock["enabled"])
+
+    def test_ledger_json_emits_engine_payload(self):
+        payload = {"buckets": [{"id": "b1", "spent_usd": 1.0}], "events": 3}
+        out = io.StringIO()
+        with mock.patch.object(rc, "router_json", lambda *a: payload), \
+             mock.patch.object(rc, "_window_state", lambda: "22:00-06:00 local  (open now)"), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_ledger(["--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["buckets"][0]["id"], "b1")
+        self.assertEqual(data["events"], 3)
+        self.assertEqual(data["window"], "22:00-06:00 local  (open now)")
+
+    def test_pick_list_json_filters_by_profile(self):
+        models = [
+            {"ref": "openrouter/m1", "provider": "openrouter", "cap": 80, "in": 1.0, "out": 2.0, "bucket": "or", "id": "m1", "source": "test"},
+            {"ref": "bedrock/m2", "provider": "bedrock", "cap": 90, "in": 1.0, "out": 2.0, "bucket": "br", "id": "m2", "source": "test"},
+        ]
+        reg = {"providers": {
+            "openrouter": {"enabled": True, "api_key_env": "OPENROUTER_API_KEY"},
+            "bedrock": {"enabled": True, "auth": "aws-iam"},
+        }}
+        out = io.StringIO()
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "load_catalog", lambda: (models, reg)), \
+             mock.patch.object(rc, "read_profile", lambda: ["bedrock"]), \
+             mock.patch.object(rc, "read_pin", lambda: "bedrock/m2"), \
+             mock.patch.object(rc, "aws_ok", lambda: True), \
+             mock.patch.object(rc, "provider_ready", rc.provider_ready), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_pick(["--list", "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["pin"], "bedrock/m2")
+        self.assertEqual(data["profile"], ["bedrock"])
+        refs = [m["ref"] for m in data["models"]]
+        self.assertEqual(refs, ["bedrock/m2"])
+        self.assertTrue(data["models"][0]["ready"])
+        self.assertTrue(data["models"][0]["pinned"])
+
+    def test_models_command_json_alias(self):
+        models = [
+            {"ref": "bedrock/m2", "provider": "bedrock", "cap": 90, "in": 1.0, "out": 2.0, "bucket": "br", "id": "m2", "source": "test"},
+        ]
+        reg = {"providers": {"bedrock": {"enabled": True, "auth": "aws-iam"}}}
+        out = io.StringIO()
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "load_catalog", lambda: (models, reg)), \
+             mock.patch.object(rc, "read_profile", lambda: None), \
+             mock.patch.object(rc, "read_pin", lambda: ""), \
+             mock.patch.object(rc, "aws_ok", lambda: True), \
+             mock.patch.object(rc, "provider_ready", rc.provider_ready), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_models(["--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual([m["ref"] for m in data["models"]], ["bedrock/m2"])
+
+    def test_status_json_no_secret_values(self):
+        reg = {"providers": {"openrouter": {"enabled": True, "api_key_env": "OPENROUTER_API_KEY"}}}
+        out = io.StringIO()
+        with mock.patch.object(rc, "load_env", lambda: None), \
+             mock.patch.object(rc, "proxy_pid", lambda: None), \
+             mock.patch.object(rc, "routerd_pid", lambda: None), \
+             mock.patch.object(rc, "healthy", lambda: False), \
+             mock.patch.object(rc, "load_catalog", lambda: ([], reg)), \
+             mock.patch.object(rc, "read_pin", lambda: ""), \
+             mock.patch.object(rc, "read_profile", lambda: None), \
+             mock.patch.object(rc, "host_port", lambda: ("127.0.0.1", 4000)), \
+             mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "super-secret"}, clear=False), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_status(["--json"])
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertNotIn("super-secret", text)
+        data = json.loads(text)
+        self.assertEqual(data["pin"], "")
