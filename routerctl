@@ -11,10 +11,11 @@ routerctl - one command to run the whole thing.
   routerctl upgrade        pull the latest source from origin and rebuild
   routerctl setup          which providers do you actually have?
   routerctl pick           the model picker (provider -> model -> api key)
+  routerctl models         list models for your profile  (alias: pick --list)
   routerctl clients        point opencode / codex / etc at the proxy
   routerctl doctor         check the environment
-  routerctl status         is the proxy up?
-  routerctl ledger         budgets, spend and shadow prices, themed
+  routerctl status         is the proxy up?  (--json)
+  routerctl ledger         budgets, spend and shadow prices, themed  (--json)
   routerctl theme          list themes, or set one (persisted)
   routerctl down           stop the proxy
   routerctl docs           serve the docs site locally
@@ -1146,8 +1147,31 @@ def cmd_pick(args: list[str]) -> int:
     cfgs = provider_cfgs(reg)
     order = [p for p in PROVIDER_ORDER if p in cfgs] + [p for p in cfgs if p not in PROVIDER_ORDER]
 
+    want_json = "--json" in args
     if "--list" in args:
         prof = read_profile()
+        pin = read_pin()
+        if want_json:
+            items = []
+            for p in order:
+                if not selected(p, prof):
+                    continue
+                ready = provider_ready(cfgs[p])
+                for m in models_of(models, p):
+                    items.append({
+                        "ref": m["ref"],
+                        "provider": m["provider"],
+                        "id": m.get("id", ""),
+                        "cap": m.get("cap"),
+                        "in": m.get("in"),
+                        "out": m.get("out"),
+                        "bucket": m.get("bucket", ""),
+                        "source": m.get("source", ""),
+                        "ready": ready,
+                        "pinned": m["ref"] == pin,
+                    })
+            say(json.dumps({"profile": prof, "pin": pin, "models": items}, indent=2))
+            return 0
         for p in order:
             if not selected(p, prof):
                 continue  # only the providers you chose
@@ -1267,6 +1291,14 @@ def cmd_pick(args: list[str]) -> int:
     say(f"  {C['dim']}clear with `routerctl unpin`.")
     _say_use_model(ref)
     return 0
+
+
+def cmd_models(argv: list[str] | None = None) -> int:
+    """List available models (machine-friendly alias for pick --list)."""
+    args = list(argv or [])
+    if "--list" not in args:
+        args = ["--list", *args]
+    return cmd_pick(args)
 
 
 # --------------------------------------------------------------------- clients
@@ -1643,7 +1675,40 @@ def _facts() -> dict:
     }
 
 
-def cmd_status() -> int:
+def _status_payload() -> dict:
+    facts = _facts()
+    try:
+        _, reg = load_catalog()
+        cfgs = provider_cfgs(reg)
+        prof = read_profile()
+        providers = []
+        for name, cfg in cfgs.items():
+            providers.append({
+                "name": name,
+                "enabled": bool(cfg.get("enabled", True)),
+                "ready": provider_ready(cfg),
+                "selected": selected(name, prof),
+            })
+    except Exception:
+        prof = read_profile()
+        providers = []
+    url, _ = client_endpoint()
+    return {
+        "proxy": facts["proxy"],
+        "daemon": facts["daemon"],
+        "litellm": "up" if healthy() else "down",
+        "pin": read_pin(),
+        "profile": prof,
+        "providers": providers,
+        "endpoint": url,
+    }
+
+
+def cmd_status(argv: list[str] | None = None) -> int:
+    argv = argv or []
+    if "--json" in argv:
+        say(json.dumps(_status_payload(), indent=2))
+        return 0
     pid, rpid = proxy_pid(), routerd_pid()
     facts = _facts()
     say("")
@@ -1765,9 +1830,15 @@ def _split_globals(argv: list[str]) -> tuple[list[str], str, str | None]:
     return rest, mode, theme_name
 
 
-def cmd_ledger() -> int:
+def cmd_ledger(argv: list[str] | None = None) -> int:
     """Budgets, rendered from the engine's JSON so it wears the theme."""
+    argv = argv or []
     data = router_json("ledger")
+    if "--json" in argv:
+        payload = dict(data) if isinstance(data, dict) else {}
+        payload.setdefault("window", _window_state())
+        say(json.dumps(payload, indent=2))
+        return 0 if data else 1
     if not data or not data.get("buckets"):
         say("")
         say(R.kv("ledger", R.bad("no data") + R.muted("  (is the engine built? try: routerctl doctor)")))
@@ -1919,13 +1990,15 @@ def main() -> int:
     if argv and argv[0] == "doctor":
         return cmd_doctor()
     if argv and argv[0] == "ledger":
-        return cmd_ledger()
+        return cmd_ledger(argv[1:])
+    if argv and argv[0] == "models":
+        return cmd_models(argv[1:])
     if argv and argv[0] == "down":
         stop_routerd()
         stop_proxy()
         return 0
     if argv and argv[0] == "status":
-        return cmd_status()
+        return cmd_status(argv[1:])
     if argv and argv[0] == "chat":
         repl(keep_alive=True)
         return 0
