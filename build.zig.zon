@@ -1,0 +1,14 @@
+.{
+    .name = .router,
+    .version = "0.1.0",
+    .fingerprint = 0x45d2f225a575f527,
+    .minimum_zig_version = "0.17.0",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "catalog",
+        "LICENSE",
+        "README.md",
+    },
+}
