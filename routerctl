@@ -1740,11 +1740,24 @@ def _status_payload() -> dict:
         prof = read_profile()
         providers = []
     url, _ = client_endpoint()
+    proxy_state = facts["proxy"]
+    daemon_state = facts["daemon"]
+    litellm_state = "up" if healthy() else "down"
+    reasons = []
+    if proxy_state != "up":
+        reasons.append(f"proxy_{proxy_state}")
+    if daemon_state != "up":
+        reasons.append("daemon_down")
+    if litellm_state != "up":
+        reasons.append("litellm_down")
     return {
         "schema_version": 1,
-        "proxy": facts["proxy"],
-        "daemon": facts["daemon"],
-        "litellm": "up" if healthy() else "down",
+        "ok": True,
+        "ready": proxy_state == "up" and litellm_state == "up",
+        "reasons": reasons,
+        "proxy": proxy_state,
+        "daemon": daemon_state,
+        "litellm": litellm_state,
         "pin": read_pin(),
         "profile": prof,
         "providers": providers,
@@ -1886,8 +1899,14 @@ def cmd_ledger(argv: list[str] | None = None) -> int:
         payload = dict(data) if isinstance(data, dict) else {}
         payload.setdefault("window", _window_state())
         payload.setdefault("schema_version", 1)
+        if not data or not data.get("buckets"):
+            payload.setdefault("ok", False)
+            payload.setdefault("error", {"code": "ledger_unavailable", "message": "ledger data unavailable (is the engine built?)"})
+            say(json.dumps(payload, indent=2))
+            return 1
+        payload.setdefault("ok", True)
         say(json.dumps(payload, indent=2))
-        return 0 if data else 1
+        return 0
     if not data or not data.get("buckets"):
         say("")
         say(R.kv("ledger", R.bad("no data") + R.muted("  (is the engine built? try: routerctl doctor)")))
