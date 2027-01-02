@@ -301,6 +301,56 @@ class ClientsJsonTests(unittest.TestCase):
         self.assertEqual(data["pin"], "")
 
 
+class ControlJsonTests(unittest.TestCase):
+    def test_unpin_json_clears_pin(self):
+        out = io.StringIO()
+        pins = []
+        with mock.patch.object(rc, "write_pin", lambda ref, prov="": pins.append((ref, prov))), \
+             mock.patch.object(rc, "host_port", lambda: ("127.0.0.1", 4000)), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_unpin(["--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["ok"], True)
+        self.assertEqual(data["pin"], "")
+        self.assertEqual(pins, [("", "")])
+
+    def test_down_json_stops_services(self):
+        out = io.StringIO()
+        calls = []
+        with mock.patch.object(rc, "stop_routerd", lambda: calls.append("routerd")), \
+             mock.patch.object(rc, "stop_proxy", lambda: calls.append("proxy")), \
+             mock.patch.object(rc, "host_port", lambda: ("127.0.0.1", 4000)), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_down(["--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["ok"], True)
+        self.assertEqual(data["stopped"], ["routerd", "proxy"])
+        self.assertEqual(calls, ["routerd", "proxy"])
+
+    def test_ensure_json_starts_when_needed(self):
+        out = io.StringIO()
+        calls = []
+        facts = {"proxy": "up", "daemon": "up", "litellm": "up", "pin": "", "profile": None, "providers": [], "endpoint": "http://127.0.0.1:4000/v1", "schema_version": 1}
+        with mock.patch.object(rc, "ensure_build", lambda force=False: calls.append(("build", force))), \
+             mock.patch.object(rc, "ensure_config", lambda force=False: calls.append(("config", force))), \
+             mock.patch.object(rc, "start_proxy", lambda: calls.append("start_proxy")), \
+             mock.patch.object(rc, "wait_healthy", lambda: calls.append("wait_healthy")), \
+             mock.patch.object(rc, "start_routerd", lambda: calls.append("start_routerd")), \
+             mock.patch.object(rc, "_status_payload", lambda: dict(facts)), \
+             contextlib.redirect_stdout(out):
+            code = rc.cmd_ensure(["--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["ok"], True)
+        self.assertEqual(data["proxy"], "up")
+        self.assertIn("start_proxy", calls)
+
+
 class PickJsonTests(unittest.TestCase):
     def test_pick_select_json_pins_and_reports(self):
         models = [
