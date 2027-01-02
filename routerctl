@@ -1170,7 +1170,7 @@ def cmd_pick(args: list[str]) -> int:
                         "ready": ready,
                         "pinned": m["ref"] == pin,
                     })
-            say(json.dumps({"profile": prof, "pin": pin, "models": items}, indent=2))
+            say(json.dumps({"schema_version": 1, "profile": prof, "pin": pin, "models": items}, indent=2))
             return 0
         for p in order:
             if not selected(p, prof):
@@ -1182,8 +1182,16 @@ def cmd_pick(args: list[str]) -> int:
             say(f"\n{C['dim']}profile: {', '.join(prof) or 'none'}   (routerctl setup to change){C['r']}")
         return 0
 
+    def _pick_json(payload: dict, code: int = 0) -> int:
+        base = {"schema_version": 1, "model": "auto", "endpoint": client_endpoint()[0]}
+        base.update(payload)
+        say(json.dumps(base, indent=2))
+        return code
+
     if "--auto" in args:
         write_pin("", "")
+        if want_json:
+            return _pick_json({"ok": True, "pin": "", "selected": "", "provider": ""})
         say("auto-routing enabled (pin cleared)")
         _say_use_model(None)
         return 0
@@ -1196,6 +1204,8 @@ def cmd_pick(args: list[str]) -> int:
 
     if not ref:
         if not sys.stdin.isatty():
+            if want_json:
+                return _pick_json({"ok": False, "error": {"code": "tty_required", "message": "use --list --json or --select <ref> --json"}}, 2)
             say("not a TTY - use `routerctl pick --list` or `routerctl pick --select <ref>`")
             return 2
         pin = read_pin()
@@ -1280,12 +1290,20 @@ def cmd_pick(args: list[str]) -> int:
     provider = ref.split("/", 1)[0]
     cfg = cfgs.get(provider)
     if cfg is None:
+        if want_json:
+            return _pick_json({"ok": False, "selected": ref, "provider": provider,
+                               "error": {"code": "unknown_provider", "message": f"unknown provider '{provider}'"}}, 2)
         say(f"{C['re']}unknown provider '{provider}'{C['r']} (not in catalog/buckets.json)")
         return 2
-    if not ensure_key(provider, cfg, interactive=sys.stdin.isatty(), provided=key):
+    if not ensure_key(provider, cfg, interactive=(sys.stdin.isatty() and not want_json), provided=key):
+        if want_json:
+            return _pick_json({"ok": False, "selected": ref, "provider": provider,
+                               "error": {"code": "provider_not_ready", "message": f"provider '{provider}' is not ready (missing credentials)"}}, 3)
         return 3
 
     write_pin(ref, provider)
+    if want_json:
+        return _pick_json({"ok": True, "selected": ref, "provider": provider, "pin": ref, "pin_written": True})
     say(f"\n  {C['gr']}picked{C['r']} {C['b']}{ref}{C['r']}  ({provider})")
     say(f"  {C['dim']}pinned - the router will use it, and still falls back if that budget runs out.")
     say(f"  {C['dim']}clear with `routerctl unpin`.")
@@ -1343,16 +1361,44 @@ CLIENTS = [
 ]
 
 
+def _clients_payload() -> dict:
+    host, port = host_port()
+    url = f"http://{host}:{port}/v1"
+    key = master_key()
+    return {
+        "schema_version": 1,
+        "endpoint": url,
+        "base_url": url,
+        "model": "auto",
+        "pin": read_pin(),
+        "master_key_env": "LITELLM_MASTER_KEY",
+        "master_key_set": bool(key),
+        "master_key_is_default": key == "sk-local-dev",
+        "master_key_display": master_key_display(),
+    }
+
+
 def cmd_clients(argv: list[str]) -> int:
     load_env()
     host, port = host_port()
     url = f"http://{host}:{port}/v1"
+    want_json = "--json" in argv
 
     if "--env" in argv:
         set_env_var("OPENAI_BASE_URL", url)
         set_env_var("OPENAI_API_KEY", master_key())  # resolved, not a ${...} placeholder
+        if want_json:
+            payload = _clients_payload()
+            payload["env_written"] = True
+            payload["env_file"] = ".env"
+            say(json.dumps(payload, indent=2))
+            return 0
         say(f"{C['gr']}wrote OPENAI_BASE_URL and OPENAI_API_KEY to .env{C['r']}")
         say(f"{C['dim']}they point at {url} with your master key{C['r']}")
+        return 0
+
+    if want_json:
+        say(json.dumps(_clients_payload(), indent=2))
         return 0
 
     say(f"\n{C['b']}point your clients at the router{C['r']}  {C['dim']}{url}  "
@@ -1694,6 +1740,7 @@ def _status_payload() -> dict:
         providers = []
     url, _ = client_endpoint()
     return {
+        "schema_version": 1,
         "proxy": facts["proxy"],
         "daemon": facts["daemon"],
         "litellm": "up" if healthy() else "down",
@@ -1837,6 +1884,7 @@ def cmd_ledger(argv: list[str] | None = None) -> int:
     if "--json" in argv:
         payload = dict(data) if isinstance(data, dict) else {}
         payload.setdefault("window", _window_state())
+        payload.setdefault("schema_version", 1)
         say(json.dumps(payload, indent=2))
         return 0 if data else 1
     if not data or not data.get("buckets"):
