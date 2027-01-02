@@ -301,6 +301,179 @@ class LiveProviderBalanceTests(unittest.TestCase):
             self.assertEqual(result["remaining_usd"], 4.5)
 
 
+class LiveModelInventoryTests(unittest.TestCase):
+    class _Response:
+        def __init__(self, payload):
+            self.payload = payload
+        def __enter__(self):
+            return self
+        def __exit__(self, *_):
+            return False
+        def read(self):
+            return json.dumps(self.payload).encode("utf-8")
+
+    def test_available_models_uses_openrouter_key_scoped_catalog(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            models = []
+            reg = {"providers": {
+                "openrouter": {
+                    "enabled": True,
+                    "base_url": "https://openrouter.test/api/v1",
+                    "api_key_env": "OPENROUTER_API_KEY",
+                },
+                "bedrock": {"enabled": True, "auth": "aws-iam", "region": "us-east-2"},
+            }}
+            requests = []
+
+            def open_url(request, timeout):
+                requests.append(request)
+                return self._Response({"data": [{
+                    "id": "x-ai/grok-4.3",
+                    "name": "Grok 4.3",
+                    "context_length": 1_000_000,
+                    "pricing": {"prompt": "0.00000125", "completion": "0.0000025"},
+                }]})
+
+            out = io.StringIO()
+            with mock.patch.object(rc, "ROOT", root), \
+                 mock.patch.object(rc, "load_env", lambda: None), \
+                 mock.patch.object(rc, "load_catalog", lambda: (models, reg)), \
+                 mock.patch.object(rc, "read_profile", lambda: ["openrouter"]), \
+                 mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-openrouter-user-key"}, clear=False), \
+                 mock.patch.object(rc.urllib.request, "urlopen", side_effect=open_url), \
+                 contextlib.redirect_stdout(out):
+                code = rc.cmd_models(["--available", "--json"])
+
+            self.assertEqual(code, 0)
+            payload = json.loads(out.getvalue())
+            self.assertEqual(payload["profile"], ["openrouter"])
+            self.assertEqual([p["provider"] for p in payload["providers"]], ["openrouter"])
+            self.assertEqual(payload["models"][0]["id"], "x-ai/grok-4.3")
+            self.assertEqual(payload["models"][0]["ref"], "openrouter/x-ai/grok-4.3")
+            self.assertEqual(payload["models"][0]["input_usd_per_million"], 1.25)
+            self.assertEqual(payload["models"][0]["output_usd_per_million"], 2.5)
+            self.assertEqual(payload["models"][0]["price_source"], "live:openrouter-user")
+            self.assertFalse(payload["models"][0]["in_router_catalog"])
+            self.assertEqual(requests[0].full_url, "https://openrouter.test/api/v1/models/user")
+            self.assertEqual(requests[0].get_header("Authorization"), "Bearer sk-openrouter-user-key")
+            cache_text = (root / ".run" / "model-inventory.json").read_text()
+            self.assertNotIn("sk-openrouter-user-key", cache_text)
+            self.assertEqual((root / ".run" / "model-inventory.json").stat().st_mode & 0o777, 0o600)
+
+    def test_openrouter_inventory_cache_is_scoped_to_api_key(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = {"base_url": "https://openrouter.test/api/v1", "api_key_env": "OPENROUTER_API_KEY"}
+            responses = [
+                self._Response({"data": [{"id": "provider/model-for-one"}]}),
+                self._Response({"data": [{"id": "provider/model-for-two"}]}),
+            ]
+            with mock.patch.object(rc, "ROOT", Path(td)), \
+                 mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-first-user"}, clear=False), \
+                 mock.patch.object(rc.urllib.request, "urlopen", side_effect=responses) as open_url:
+                first, _ = rc._openrouter_user_models(cfg, [], force=False)
+                os.environ["OPENROUTER_API_KEY"] = "sk-second-user"
+                second, cached = rc._openrouter_user_models(cfg, [], force=False)
+            self.assertEqual(open_url.call_count, 2)
+            self.assertFalse(cached)
+            self.assertEqual(first[0]["id"], "provider/model-for-one")
+            self.assertEqual(second[0]["id"], "provider/model-for-two")
+
+    def test_bedrock_inventory_filters_models_not_available_to_principal(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            models = [{
+                "provider": "bedrock",
+                "id": "amazon.nova-micro-v1:0",
+                "ref": "bedrock/amazon.nova-micro-v1:0",
+                "in": 0.035,
+                "out": 0.14,
+                "cap": 55,
+                "source": "static:estimated",
+            }]
+            reg = {"providers": {"bedrock": {"enabled": True, "auth": "aws-iam", "region": "us-east-2"}}}
+
+            def aws_json(*args, region):
+                if args[:2] == ("sts", "get-caller-identity"):
+                    return {"Arn": "arn:aws:iam::123456789012:user/test"}
+                if args[:2] == ("bedrock", "list-foundation-models"):
+                    return {"modelSummaries": [
+                        {"modelId": "amazon.nova-micro-v1:0", "modelName": "Nova Micro",
+                         "providerName": "Amazon", "modelLifecycle": {"status": "ACTIVE"},
+                         "inferenceTypesSupported": ["INFERENCE_PROFILE"]},
+                        {"modelId": "vendor.not-enabled", "modelName": "Not enabled",
+                         "providerName": "Vendor", "modelLifecycle": {"status": "ACTIVE"},
+                         "inferenceTypesSupported": ["ON_DEMAND"]},
+                        {"modelId": "vendor.retired", "modelName": "Retired",
+                         "modelLifecycle": {"status": "LEGACY"},
+                         "inferenceTypesSupported": ["ON_DEMAND"]},
+                    ]}
+                if args[:2] == ("bedrock", "get-foundation-model-availability"):
+                    if args[3] == "amazon.nova-micro-v1:0":
+                        return {
+                            "authorizationStatus": "AUTHORIZED",
+                            "entitlementAvailability": "AVAILABLE",
+                            "agreementAvailability": {"status": "AVAILABLE"},
+                            "regionAvailability": "AVAILABLE",
+                        }
+                    return {
+                        "authorizationStatus": "AUTHORIZED",
+                        "entitlementAvailability": "AVAILABLE",
+                        "agreementAvailability": {"status": "NOT_AVAILABLE"},
+                        "regionAvailability": "AVAILABLE",
+                    }
+                self.fail(f"unexpected AWS call: {args}")
+
+            out = io.StringIO()
+            with mock.patch.object(rc, "ROOT", root), \
+                 mock.patch.object(rc, "load_env", lambda: None), \
+                 mock.patch.object(rc, "load_catalog", lambda: (models, reg)), \
+                 mock.patch.object(rc, "read_profile", lambda: ["bedrock"]), \
+                 mock.patch.object(rc, "aws_ok", lambda: True), \
+                 mock.patch.object(rc, "_aws_json", side_effect=aws_json), \
+                 contextlib.redirect_stdout(out):
+                code = rc.cmd_models(["--available", "--json"])
+
+            self.assertEqual(code, 0)
+            payload = json.loads(out.getvalue())
+            self.assertEqual(payload["providers"][0]["available_count"], 1)
+            self.assertEqual(payload["providers"][0]["not_ready_count"], 1)
+            self.assertEqual([m["id"] for m in payload["models"]], ["amazon.nova-micro-v1:0"])
+            self.assertEqual(payload["models"][0]["input_usd_per_million"], 0.035)
+            self.assertEqual(payload["models"][0]["price_source"], "static:estimated")
+            self.assertEqual(payload["models"][0]["inference_types"], ["INFERENCE_PROFILE"])
+
+    def test_inventory_cache_write_failure_is_reported(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".run").write_text("not a directory")
+            with mock.patch.object(rc, "ROOT", root):
+                with self.assertRaisesRegex(RuntimeError, "could not write model inventory cache"):
+                    rc._inventory_cache_put("provider:identity", {"fetched_at": 1, "models": []})
+
+    def test_available_inventory_reports_missing_credentials_as_incomplete(self):
+        reg = {"providers": {"openrouter": {
+            "enabled": True,
+            "api_key_env": "OPENROUTER_API_KEY",
+        }}}
+        with mock.patch.object(rc, "read_profile", lambda: ["openrouter"]), \
+             mock.patch.object(rc, "provider_ready", lambda cfg: False), \
+             mock.patch.object(rc, "provider_hint", lambda cfg: "needs OPENROUTER_API_KEY"):
+            result = rc.available_model_inventory([], reg)
+        self.assertFalse(result["complete"])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["providers"][0]["status"], "missing_credentials")
+
+    def test_available_inventory_does_not_claim_unsupported_providers_are_live(self):
+        reg = {"providers": {"copilot": {"enabled": True, "manual": True}}}
+        with mock.patch.object(rc, "read_profile", lambda: ["copilot"]), \
+             mock.patch.object(rc, "provider_ready", lambda cfg: False):
+            result = rc.available_model_inventory([], reg)
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["providers"][0]["status"], "unsupported")
+        self.assertFalse(result["providers"][0]["credentials_ready"])
+
+
 if __name__ == "__main__":
     unittest.main()
 

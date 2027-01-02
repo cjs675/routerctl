@@ -16,6 +16,8 @@ routerctl tui                   # fullscreen interactive dashboard (alias: ui, b
 routerctl setup                 # which providers do you actually have?
 routerctl pick                  # the model picker (provider -> model -> api key)
 routerctl models                # list models for your profile (alias: pick --list)
+routerctl models --available    # query models accessible to selected provider connections
+routerctl models --available --refresh --json  # bypass the inventory cache
 routerctl clients               # point opencode / codex / etc at the proxy
 routerctl unpin                 # drop a pinned model, back to automatic routing
 routerctl doctor                # check the environment
@@ -29,6 +31,25 @@ routerctl chat                  # shell only (assume the proxy is up)
 routerctl head | pool | rebalance            # passthrough to router
 routerctl backtest | queue | profile | session   # ... and the rest of the engine
 ```
+
+### Live available-model inventory
+
+`routerctl models --available` queries the selected providers for models accessible
+to the configured connection, rather than treating the checked-in routing catalog
+as proof of account access:
+
+- OpenRouter uses the API-key-scoped `/models/user` endpoint.
+- Bedrock checks active foundation models against the authenticated AWS
+  principal's authorization, entitlement, agreement and region availability.
+- Other selected providers are reported as unsupported until a live inventory
+  adapter is available; their catalog entries are not presented as verified
+  account access.
+
+Results are cached for five minutes per credential identity. `--refresh` bypasses
+that cache, and `--json` emits provider status and model metadata. The `in router
+catalog` column distinguishes account-accessible models that still need routing
+metadata (capability and policy price) before the automatic router or picker can
+use them.
 
 Flags: `--build` (force a rebuild), `--refresh` (force a catalog refresh),
 `--keep-alive` (leave the proxy running on exit), `--no-repl` (start everything,

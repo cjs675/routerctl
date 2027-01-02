@@ -35,6 +35,7 @@ In the shell, `:` opens the command palette and `/help` lists everything.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import getpass
 import http.client
 import json
@@ -45,6 +46,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -1052,6 +1054,347 @@ def provider_ready(cfg: dict) -> bool:
     return bool(env and os.environ.get(env))
 
 
+MODEL_INVENTORY_TTL = 300
+
+
+def _inventory_cache_path() -> Path:
+    return ROOT / ".run" / "model-inventory.json"
+
+
+def _inventory_cache_key(provider: str, identity: str, scope: str = "") -> str:
+    fingerprint = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    return f"{provider}:{scope}:{fingerprint}"
+
+
+def _inventory_cache_get(key: str) -> dict | None:
+    try:
+        cache = json.loads(_inventory_cache_path().read_text())
+        if not isinstance(cache, dict):
+            return None
+        entry = cache.get(key)
+        if not isinstance(entry, dict) or not isinstance(entry.get("models"), list):
+            return None
+        if int(time.time()) - int(entry.get("fetched_at", 0)) >= MODEL_INVENTORY_TTL:
+            return None
+        return entry
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _inventory_cache_put(key: str, entry: dict) -> None:
+    path = _inventory_cache_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            cache = json.loads(path.read_text())
+            if not isinstance(cache, dict):
+                cache = {}
+        except (OSError, ValueError):
+            cache = {}
+        cache[key] = entry
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cache, indent=1) + "\n", encoding="utf-8")
+        tmp.chmod(0o600)
+        os.replace(tmp, path)
+    except OSError as exc:
+        raise RuntimeError(f"could not write model inventory cache: {exc}") from exc
+
+
+def _catalog_model_index(models: list[dict], provider: str) -> dict[str, dict]:
+    return {
+        str(model.get("id", "")): model
+        for model in models
+        if model.get("provider") == provider and model.get("id")
+    }
+
+
+def _live_model_row(provider: str, model_id: str, name: str, *,
+                    models: list[dict], input_price: float | None = None,
+                    output_price: float | None = None, context: int | None = None,
+                    inference_types: list[str] | None = None, source: str) -> dict:
+    known = _catalog_model_index(models, provider).get(model_id)
+    row: dict = {
+        "provider": provider,
+        "id": model_id,
+        "ref": f"{provider}/{model_id}",
+        "name": name or model_id,
+        "input_usd_per_million": input_price,
+        "output_usd_per_million": output_price,
+        "context_length": context,
+        "inference_types": inference_types or [],
+        "source": source,
+        "price_source": source if input_price is not None and output_price is not None else "",
+        "in_router_catalog": known is not None,
+    }
+    if known is not None:
+        row["capability"] = known.get("cap")
+        if row["input_usd_per_million"] is None:
+            row["input_usd_per_million"] = known.get("in")
+        if row["output_usd_per_million"] is None:
+            row["output_usd_per_million"] = known.get("out")
+        if not row["price_source"]:
+            row["price_source"] = known.get("source", "")
+        elif input_price is None or output_price is None:
+            row["price_source"] = "mixed"
+    return row
+
+
+def _openrouter_user_models(cfg: dict, models: list[dict], *, force: bool) -> tuple[list[dict], bool]:
+    key = os.environ.get(cfg.get("api_key_env") or "OPENROUTER_API_KEY", "")
+    base = str(cfg.get("base_url") or "https://openrouter.ai/api/v1").rstrip("/")
+    cache_key = _inventory_cache_key("openrouter", key, base)
+    if not force:
+        cached = _inventory_cache_get(cache_key)
+        if cached:
+            return cached.get("models", []), True
+
+    req = urllib.request.Request(
+        base + "/models/user",
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Accept": "application/json",
+            "User-Agent": "routerctl/0.1",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"OpenRouter model listing failed (HTTP {exc.code})") from exc
+    except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"OpenRouter model listing failed: {exc}") from exc
+
+    entries = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(entries, list):
+        raise RuntimeError("OpenRouter returned an invalid model list")
+
+    rows = []
+    for model in entries:
+        if not isinstance(model, dict) or not model.get("id"):
+            continue
+        pricing = model.get("pricing") or {}
+        def per_million(name: str) -> float | None:
+            try:
+                return float(pricing[name]) * 1_000_000
+            except (KeyError, TypeError, ValueError):
+                return None
+        rows.append(_live_model_row(
+            "openrouter",
+            str(model["id"]),
+            str(model.get("name") or model["id"]),
+            models=models,
+            input_price=per_million("prompt"),
+            output_price=per_million("completion"),
+            context=model.get("context_length"),
+            source="live:openrouter-user",
+        ))
+
+    _inventory_cache_put(cache_key, {"fetched_at": int(time.time()), "models": rows})
+    return rows, False
+
+
+def _aws_json(*args: str, region: str) -> dict:
+    if not shutil.which("aws"):
+        raise RuntimeError("AWS CLI not found")
+    env = dict(os.environ)
+    env["AWS_SDK_UA_APP_ID"] = "routerctl"
+    try:
+        proc = subprocess.run(
+            ["aws", *args, "--region", region, "--output", "json", "--no-cli-pager"],
+            capture_output=True, text=True, timeout=15, env=env,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"AWS model inventory request failed: {exc}") from exc
+    if proc.returncode:
+        raise RuntimeError("AWS model inventory request failed; check AWS credentials and permissions")
+    try:
+        result = json.loads(proc.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("AWS returned invalid model inventory JSON") from exc
+    if not isinstance(result, dict):
+        raise RuntimeError("AWS returned an invalid model inventory")
+    return result
+
+
+def _bedrock_models(cfg: dict, models: list[dict], *, force: bool) -> tuple[list[dict], int, bool]:
+    region = str(cfg.get("region") or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "")
+    if not region:
+        raise RuntimeError("AWS region is not configured")
+    identity = _aws_json("sts", "get-caller-identity", region=region).get("Arn", "")
+    if not identity:
+        raise RuntimeError("AWS identity could not be determined")
+    cache_key = _inventory_cache_key("bedrock", str(identity), region)
+    if not force:
+        cached = _inventory_cache_get(cache_key)
+        if cached:
+            return cached.get("models", []), int(cached.get("unavailable_count", 0)), True
+
+    catalog = _aws_json("bedrock", "list-foundation-models", region=region)
+    active = [
+        item for item in catalog.get("modelSummaries", [])
+        if item.get("modelLifecycle", {}).get("status") == "ACTIVE"
+    ]
+    rows: list[dict] = []
+    unavailable = 0
+    for model in active:
+        model_id = str(model.get("modelId") or "")
+        if not model_id:
+            continue
+        access = _aws_json(
+            "bedrock", "get-foundation-model-availability", "--model-id", model_id,
+            region=region,
+        )
+        agreement = access.get("agreementAvailability") or {}
+        ready = (
+            access.get("authorizationStatus") == "AUTHORIZED"
+            and access.get("entitlementAvailability") == "AVAILABLE"
+            and agreement.get("status") == "AVAILABLE"
+            and access.get("regionAvailability") == "AVAILABLE"
+        )
+        if not ready:
+            unavailable += 1
+            continue
+        rows.append(_live_model_row(
+            "bedrock",
+            model_id,
+            str(model.get("modelName") or model_id),
+            models=models,
+            inference_types=model.get("inferenceTypesSupported") or [],
+            source="live:bedrock-account",
+        ))
+
+    _inventory_cache_put(cache_key, {
+        "fetched_at": int(time.time()),
+        "models": rows,
+        "unavailable_count": unavailable,
+    })
+    return rows, unavailable, False
+
+
+def available_model_inventory(models: list[dict], reg: dict, *, force: bool = False) -> dict:
+    cfgs = provider_cfgs(reg)
+    profile = read_profile()
+    providers = []
+    inventory = []
+    for provider in _provider_order(cfgs):
+        if not selected(provider, profile):
+            continue
+        cfg = cfgs[provider]
+        if provider not in ("openrouter", "bedrock"):
+            providers.append({
+                "provider": provider,
+                "status": "unsupported",
+                "detail": "live account model discovery is not implemented for this provider",
+                "credentials_ready": provider_ready(cfg),
+                "available_count": 0,
+            })
+            continue
+        if not provider_ready(cfg):
+            providers.append({
+                "provider": provider,
+                "status": "missing_credentials",
+                "detail": provider_hint(cfg),
+                "available_count": 0,
+            })
+            continue
+        try:
+            if provider == "openrouter":
+                rows, cached = _openrouter_user_models(cfg, models, force=force)
+                status = {
+                    "provider": provider,
+                    "status": "ready",
+                    "source": "live:openrouter-user",
+                    "available_count": len(rows),
+                    "cached": cached,
+                }
+            elif provider == "bedrock":
+                rows, unavailable, cached = _bedrock_models(cfg, models, force=force)
+                status = {
+                    "provider": provider,
+                    "status": "ready",
+                    "source": "live:bedrock-account",
+                    "available_count": len(rows),
+                    "not_ready_count": unavailable,
+                    "cached": cached,
+                }
+            providers.append(status)
+            inventory.extend(rows)
+        except RuntimeError as exc:
+            providers.append({
+                "provider": provider,
+                "status": "error",
+                "detail": str(exc),
+                "available_count": 0,
+            })
+
+    inventory.sort(key=lambda item: (item["provider"], item["name"].casefold(), item["id"]))
+    errors = any(item["status"] == "error" for item in providers)
+    complete = all(item["status"] == "ready" for item in providers)
+    return {
+        "schema_version": 1,
+        "ok": not errors,
+        "complete": complete,
+        "profile": profile,
+        "providers": providers,
+        "models": inventory,
+    }
+
+
+def cmd_available_models(argv: list[str]) -> int:
+    load_env()
+    models, reg = load_catalog()
+    payload = available_model_inventory(models, reg, force="--refresh" in argv)
+    if "--json" in argv:
+        say(json.dumps(payload, indent=2))
+        return 0 if payload["ok"] else 1
+
+    say("")
+    for provider in payload["providers"]:
+        suffix = f"{provider['available_count']} available"
+        if provider.get("not_ready_count"):
+            suffix += f", {provider['not_ready_count']} not ready"
+        if provider.get("status") != "ready":
+            suffix = provider.get("detail", provider["status"])
+        say(R.kv(provider["provider"], f"{provider['status']}  {R.muted(suffix)}"))
+    if payload["models"]:
+        rows = []
+        for model in payload["models"]:
+            input_price = model.get("input_usd_per_million")
+            output_price = model.get("output_usd_per_million")
+            price = (
+                f"${input_price:.4g} / ${output_price:.4g}"
+                if input_price is not None and output_price is not None else "-"
+            )
+            context = model.get("context_length")
+            if isinstance(context, int):
+                context_text = f"{context:,}"
+            else:
+                context_text = "-"
+            rows.append([
+                model["provider"],
+                model["id"],
+                price,
+                context_text,
+                model.get("price_source") or "-",
+                "yes" if model["in_router_catalog"] else "no",
+            ])
+        say("")
+        for line in R.table(
+            ["provider", "model id", "input / output per 1M", "context", "price source", "in router catalog"],
+            rows,
+            aligns=["l", "l", "r", "r", "l", "l"],
+        ):
+            say(line)
+    if any(item["status"] == "unsupported" for item in payload["providers"]):
+        say("")
+        say(R.muted("Some selected providers do not expose live model discovery in routerctl yet."))
+    if any(item["status"] == "missing_credentials" for item in payload["providers"]):
+        say("")
+        say(R.muted("Some selected providers have no configured credentials; their models are omitted."))
+    say("")
+    return 0 if payload["ok"] else 1
+
+
 def live_provider_balance(provider: str, cfg: dict) -> dict | None:
     """Fetch a small live balance snapshot for providers that expose an API.
 
@@ -1415,6 +1758,8 @@ def cmd_pick(args: list[str]) -> int:
 def cmd_models(argv: list[str] | None = None) -> int:
     """List available models (machine-friendly alias for pick --list)."""
     args = list(argv or [])
+    if "--available" in args:
+        return cmd_available_models(args)
     if "--list" not in args:
         args = ["--list", *args]
     return cmd_pick(args)

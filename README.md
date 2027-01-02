@@ -144,6 +144,7 @@ pub fn main() !void {
 routerctl status --json                 # machine-readable proxy/daemon state
 routerctl doctor --json                 # preflight readiness & credential checks
 routerctl ensure --json                 # idempotent start/ready
+routerctl models --available            # models visible to selected provider credentials
 routerctl pick --select <ref> --json    # pin a model
 routerctl unpin --json                  # clear pin
 routerctl ledger --json                 # spend & budget state
