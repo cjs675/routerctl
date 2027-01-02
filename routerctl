@@ -17,6 +17,7 @@ routerctl - one command to run the whole thing.
   routerctl status         is the proxy up?  (--json)
   routerctl ledger         budgets, spend and shadow prices, themed  (--json)
   routerctl theme          list themes, or set one (persisted)
+  routerctl ensure         start proxy/daemon if needed (alias: up)
   routerctl down           stop the proxy
   routerctl docs           serve the docs site locally
   routerctl <cmd> ...      passthrough to the router binary
@@ -1930,6 +1931,41 @@ def cmd_ledger(argv: list[str] | None = None) -> int:
     return 0
 
 
+def cmd_unpin(argv: list[str] | None = None) -> int:
+    argv = argv or []
+    write_pin("", "")
+    if "--json" in argv:
+        say(json.dumps({"schema_version": 1, "ok": True, "pin": "", "model": "auto", "endpoint": client_endpoint()[0]}, indent=2))
+        return 0
+    say("pin cleared - back to automatic routing")
+    return 0
+
+
+def cmd_down(argv: list[str] | None = None) -> int:
+    argv = argv or []
+    stop_routerd()
+    stop_proxy()
+    if "--json" in argv:
+        say(json.dumps({"schema_version": 1, "ok": True, "stopped": ["routerd", "proxy"]}, indent=2))
+    return 0
+
+
+def cmd_ensure(argv: list[str] | None = None) -> int:
+    argv = argv or []
+    ensure_build()
+    ensure_config()
+    start_proxy()
+    wait_healthy()
+    start_routerd()
+    payload = _status_payload()
+    payload["ok"] = payload.get("proxy") == "up"
+    if "--json" in argv:
+        say(json.dumps(payload, indent=2))
+        return 0 if payload["ok"] else 1
+    dashboard()
+    return 0 if payload["ok"] else 1
+
+
 def cmd_theme(argv: list[str]) -> int:
     """List themes, or set one. Persisted, so it survives the next command."""
     name = next((a for a in argv if not a.startswith("-")), None)
@@ -2021,6 +2057,13 @@ def main() -> int:
     if argv and argv[0] == "setup":
         return cmd_setup(argv[1:])
 
+    if argv and argv[0] == "unpin":
+        return cmd_unpin(argv[1:])
+
+    if argv and argv[0] in ("ensure", "up"):
+        load_env()
+        return cmd_ensure(argv[1:])
+
     if argv and argv[0] in PASSTHROUGH:
         ensure_build()
         # The engine resolves catalog/ and data/ relative to the working
@@ -2042,9 +2085,7 @@ def main() -> int:
     if argv and argv[0] == "models":
         return cmd_models(argv[1:])
     if argv and argv[0] == "down":
-        stop_routerd()
-        stop_proxy()
-        return 0
+        return cmd_down(argv[1:])
     if argv and argv[0] == "status":
         return cmd_status(argv[1:])
     if argv and argv[0] == "chat":
