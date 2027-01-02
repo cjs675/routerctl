@@ -289,11 +289,32 @@ JSON output contains no secret values (custom master keys are redacted).
 Contract (schema_version 1):
 
 - Every routerctl JSON payload includes `schema_version`.
-- Success payloads include command-specific fields; control/selection commands include `ok`.
+- Success payloads include command-specific fields; control/read commands include `ok`.
 - `status --json` includes `ready` (bool) and `reasons` (e.g. `proxy_down`, `daemon_down`, `litellm_down`) for machine health checks.
+- `doctor --json` reports `ready`, `blocking`, `reasons`, and `checks` (name/ok/required/detail; no secret values).
 - Failures in JSON mode return nonzero and `{"schema_version":1,"ok":false,"error":{"code":"...","message":"..."},...}`.
+- Stable exit codes: `0` success/ready, `1` not ready or operational failure, `2` usage/input error.
 - `model` is the value clients should send (`"auto"`); the pinned route is reported separately as `pin`/`selected`.
 - This is a local control-plane contract; JSON is intentionally human-debuggable and stable. No protobuf/binary protocol is needed.
+
+### jobctl integration
+
+Use routerctl as the local control plane and keep jobctl decoupled from the TUI:
+
+```bash
+routerctl ensure --json
+routerctl doctor --json                 # preflight credentials/readiness
+routerctl clients --json                # endpoint + key presence (no secret)
+```
+
+Configure the worker with the reported endpoint and master key (from `.env` / `LITELLM_MASTER_KEY`), and keep model selection on routerctl:
+
+```bash
+export OPENAI_BASE_URL="$(routerctl clients --json | jq -r .base_url)"
+export OPENAI_API_KEY="${LITELLM_MASTER_KEY}"   # or: routerctl clients --env
+# send model "auto"; routerctl owns pinning/routing
+routerctl status --json                 # health check: ready/reasons
+```
 
 ### The shell
 
