@@ -2,7 +2,7 @@
 
 [![GitHub Release](https://img.shields.io/github/v/release/cjs675/routerctl?include_prereleases&logo=github)](https://github.com/cjs675/routerctl/releases)
 [![Zig](https://img.shields.io/badge/zig-0.17.0+-orange?logo=zig)](https://ziglang.org)
-[![License: MIT](https://img.shields.io/github/license/cjs675/routerctl)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/cjs675/routerctl/actions/workflows/test.yml/badge.svg)](https://github.com/cjs675/routerctl/actions/workflows/test.yml)
 [![Docs](https://github.com/cjs675/routerctl/actions/workflows/docs.yml/badge.svg)](https://cjs675.github.io/routerctl/)
 
