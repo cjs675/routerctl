@@ -12,11 +12,12 @@ Spend-aware, expiry-first model routing engine and proxy control plane for LLM c
 
 1. [Installation](#installation)
 2. [Quick Start (Zig Package)](#quick-start-zig-package)
-3. [Key Features & Design Notes](#key-features--design-notes)
-4. [CLI & Control Plane](#cli--control-plane)
-5. [Development](#development)
-6. [Documentation](#documentation)
-7. [License](#license)
+3. [Updating](#updating)
+4. [Key Features & Design Notes](#key-features--design-notes)
+5. [CLI & Control Plane](#cli--control-plane)
+6. [Development](#development)
+7. [Documentation](#documentation)
+8. [License](#license)
 
 ## Installation
 
@@ -64,6 +65,36 @@ uv pip install "litellm[proxy]"     # transport proxy
 ./routerctl install                 # install CLI wrapper on PATH
 routerctl                           # start proxy + fullscreen dashboard
 ```
+
+## Updating
+
+### CLI and proxy
+
+If you installed the CLI from a Git checkout, check for updates and fast-forward
+with:
+
+```bash
+routerctl upgrade --check
+routerctl upgrade
+```
+
+Upgrade only fast-forwards a clean checkout; it will stop rather than overwrite
+local changes or merge diverged history. If you manage the checkout yourself,
+run `git -C <repo> pull --ff-only`, then rebuild with `routerctl --build`.
+
+### Zig package
+
+From your application directory, update the dependency to the release tag you
+want:
+
+```bash
+zig fetch --save git+https://github.com/cjs675/routerctl#v0.2.0
+zig build
+```
+
+Replace `v0.2.0` with the desired release. `zig fetch --save` updates the URL and
+hash in `build.zig.zon`; the existing module import in `build.zig` does not need
+to change. Prefer a version tag so builds stay reproducible.
 
 ## Quick Start (Zig Package)
 

@@ -61,6 +61,20 @@ Global flags, before the command:
 are waiting without changing anything. By hand, the equivalent is
 `git -C <repo> pull --ff-only`, then `routerctl --build`.
 
+### Updating the Zig package
+
+For applications that embed the Zig module, run this from the application's
+directory and substitute the desired release tag:
+
+```bash
+zig fetch --save git+https://github.com/cjs675/routerctl#v0.2.0
+zig build
+```
+
+`zig fetch --save` updates the dependency URL and hash in `build.zig.zon`.
+Keep the version tag in the URL to make dependency updates reproducible; no
+change to the `build.zig` module import is needed.
+
 ### The fullscreen dashboard
 
 `routerctl tui` (aliases: `ui`, `board`) opens the fullscreen terminal UI; bare
